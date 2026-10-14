@@ -28,3 +28,21 @@ Thumbs.db
 
 # M1 intermediate outputs (reproducible by the pipeline; final canonical + rejects tables are committed)
 M1/output/silver/
+
+
+# Virtual Environments (ignoring your custom data_env and any default .venv)
+data_env/
+.venv/
+venv/
+env/
+
+# Python Bytecode & Cache
+__pycache__/
+*.py[cod]
+*$py.class
+.ipynb_checkpoints/
+
+# OS Specific Files
+.DS_Store
+Thumbs.db
+.python-version 
