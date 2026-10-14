@@ -1,0 +1,47 @@
+# Kestrel M1 stack: PostgreSQL + Adminer + the pipeline that fills them.
+#   docker compose up            builds the pipeline image, starts Postgres, runs the pipeline once
+#   docker compose up -d postgres adminer   just the database (for the notebooks)
+# Every value has a default, so this works from a clean clone without a .env file.
+name: kestrel-m1
+
+services:
+  postgres:
+    image: postgres:17.11
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-kestrel}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-kestrel}
+      POSTGRES_DB: ${POSTGRES_DB:-kestrel}
+    ports:
+      - "${POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  adminer:
+    image: adminer:5.5.1
+    ports:
+      - "${ADMINER_PORT:-8080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  pipeline:
+    build: .
+    environment:
+      KESTREL_DATA_DIR: /data/raw
+      KESTREL_OUTPUT_DIR: /app/output
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-kestrel}:${POSTGRES_PASSWORD:-kestrel}@postgres:5432/${POSTGRES_DB:-kestrel}
+    volumes:
+      - ${KESTREL_DATA_HOST_DIR:-../kestrel-telemetry-pack-v1}:/data/raw:ro   # the unzipped pack, read-only
+      - ./output:/app/output
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+volumes:
+  pgdata:

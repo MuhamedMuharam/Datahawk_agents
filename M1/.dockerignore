@@ -1,0 +1,5 @@
+# Only requirements.txt and kestrel_clean/ belong in the image.
+*
+!requirements.txt
+!kestrel_clean/
+kestrel_clean/__pycache__/
