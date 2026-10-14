@@ -1,0 +1,27 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.pytest_cache/
+
+# Secrets and local config
+.env
+
+# Raw data pack (identical for every team; see README "Data")
+kestrel-telemetry-pack-v1/
+kestrel-telemetry-pack-v1.zip
+data/raw/
+
+# Docker / database state
+pgdata/
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Local docs (not committed)
+docs/
