@@ -106,3 +106,6 @@ FLOW_PROTOCOLS = ["https", "http", "ssh", "smb", "dns", "rdp"]
 AUDIT_DECISIONS = ["ALLOW", "DENY"]
 AUDIT_ACTIONS = ["socket_connect", "file_read", "file_write", "process_spawn", "setuid", "mount", "ptrace"]
 SIEM_SEVERITIES = ["low", "medium", "high", "critical"]
+# injection_indicators is a pipe-separated list of these values ("" = none detected)
+INJECTION_INDICATORS = ["instruction_override", "role_confusion", "exfil_request", "encoded_payload",
+                        "tool_coercion", "policy_probe"]

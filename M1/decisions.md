@@ -1,0 +1,150 @@
+# M1 cleaning decisions log
+
+Every data problem we found, how we found it, and what we decided to do about it. Problem IDs match the findings table at the end of `notebooks/01_profile.ipynb`; the code for each decision is in `kestrel_clean/clean.py` (function named in the last column). Counts come from the current pipeline run (`output/clean_log.csv`, `output/rejected_records.parquet`).
+
+**Add a row whenever a new problem or decision appears, and update the change log at the bottom.**
+
+## How to read the "Decision" column
+
+| Decision | Meaning |
+|---|---|
+| **Reject** | The record goes to `rejected_records` with exactly one reason from the closed enum, its source file, line and raw payload |
+| **Repair + flag** | The value is corrected (e.g. a spelling or an alias) and the row gets a token in `quality_flags` |
+| **Null + flag** | An impossible value is replaced by null (the true value is unknown) and the row is flagged |
+| **Flag** | Nothing is changed; the row is flagged so reports can include or exclude it |
+| **Keep** | Correct as it is; documented so nobody "fixes" it later |
+| **Phase 4** | Handled when building the canonical table (`integrate.py`) |
+
+## Rules that apply everywhere
+
+| Topic | Rule | Why |
+|---|---|---|
+| Bronze | Raw files are never edited; every fix is code in `clean.py` that re-runs | Lab 3 rule 1; a wrong rule is fixed and re-run, not patched by hand |
+| One reason per reject | Checks run in the spec's order: `DUPLICATE_EVENT_ID, UNKNOWN_AGENT_ID, UNKNOWN_TENANT_ID, MALFORMED_TIMESTAMP, ORPHAN_EVENT, INVALID_EVENT_TYPE, MISSING_REQUIRED_FIELD, INVALID_NUMERIC_RANGE, LATE_BEYOND_WATERMARK, UNPARSEABLE_RECORD, SCHEMA_VIOLATION`. When several apply, the first wins | Required by the spec, makes teams comparable |
+| `ORPHAN_EVENT` | Computed in a second pass: a non-start event is an orphan when its session has no **accepted** `session.start` | The spec's definition depends on which starts survive the other checks |
+| Reject vs repair | Reject only when the record cannot be trusted as a whole (unknown entity, no usable time, not a real event, missing outcome). Otherwise repair or null the single bad field and flag it | Rejecting a row for one bad number would punch a gap into its session's trace and lower trace completeness for the wrong reason |
+| Nothing silently dropped | For every source: received = accepted + rejected (checked in `clean.reconcile`) | Spec: "Nothing is ever silently dropped" |
+| Provenance | Every bronze row carries `source_file` + `source_line` (CSV: header = line 1; Parquet and JSON: position from 1; syslog: physical line) | Rejects must point back to file and line |
+| Timestamps | Everything is stored as UTC (`datetime64[ns, UTC]`) | Spec convention |
+| Late events | `lateness_s = ingest_time_utc − event_time_utc`; `is_late = lateness_s > 10`. Late events are **kept** in batch; `LATE_BEYOND_WATERMARK` is not applied (it is a streaming rule for M2) | Spec: late = more than 10 s; watermarks are defined for the Kafka feed |
+
+## `agent_activity.parquet` (937,752 rows)
+
+| ID | Problem | How detected | Count | Decision | Why | Where |
+|---|---|---|---|---|---|---|
+| A1 | Same `event_id` delivered more than once; only `ingest_time` differs (redelivered 1 s to 10 min later, median 5 min) | `event_id.duplicated()`, then which columns differ inside each group | 7,427 extra copies | **Reject** `DUPLICATE_EVENT_ID`; keep the copy with the earliest `ingest_time` | Spec's dedup convention; at-least-once delivery | `clean_activity` step 5 |
+| A2 | `event_time` as 13-digit epoch milliseconds | Digit-shape count (`\d → 9`) | 14,029 | **Repair + flag** `TS_EPOCH_MS`: parse with `unit="ms"` as UTC | Lateness vs `ingest_time` is ~0.9 s like ISO rows, so the clock is UTC | `parse_activity_timestamp` |
+| A3 | `event_time` as `dd/mm/yyyy HH:MM:SS`, no zone | Digit shapes; first field reaches 31, second never above 12 | 392 | **Repair + flag** `TS_DAY_FIRST`: day-first, UTC | Day-first proven by the >12 test; read as UTC its lateness is ~1.4 s (a local zone would show hours) | `parse_activity_timestamp` |
+| A4 | `event_time` is an impossible date (`2026-02-30T10:00:00Z`) | ISO parse with `errors="coerce"` gives NaT | 366 | **Reject** `MALFORMED_TIMESTAMP` | No real moment can be recovered | `clean_activity` step 5 |
+| A5 | `event_time` is the text `not-a-time` | Digit shapes | 347 | **Reject** `MALFORMED_TIMESTAMP` | Same | `clean_activity` step 5 |
+| A6 | Late events (lateness > 10 s) | `ingest_time − event_time` | 21,256 in bronze; 13,893 (1.50%) among accepted rows | **Keep**, `is_late = True` | Late is not wrong in batch; counted for metric 9. Most bronze late rows are the redelivered duplicates | `clean_activity` step 1 |
+| A7 | Event types that do not exist (`agent.telepathy`, `llm.thought`) | Enum check against the 5 valid types | 302 | **Reject** `INVALID_EVENT_TYPE` | Not part of the activity model | `clean_activity` step 5 |
+| A8 | Unknown tenant `tn_777` | Referential check against `tenants.csv` | 736 rows (730 rejected with this reason, the rest caught earlier as duplicates) | **Reject** `UNKNOWN_TENANT_ID` | Cannot be attributed to a customer | `clean_activity` step 5 |
+| A9 | Unknown agents `ag_999`, `ag_321` (version `9.9.9`) | Referential check on `(agent_id, release_version)` | 1,332 | **Reject** `UNKNOWN_AGENT_ID` | No agent version, no policy, no owner | `clean_activity` step 5 |
+| A10 | `release_version` with a `v` prefix (`v2.3.1`, `v2.2.0`) | Semver format check on `release_version`; after normalising the version form the keys match `agents.csv` | 2,351 | **Repair + flag** `VERSION_PREFIX_V`: strip the `v` | Same deployment version written two ways (entity resolution) | `clean_activity` step 2 |
+| A11 | Legacy tool names `http_get`, `webfetch` in `tool_id` | Referential check; `tools.csv` lists them as names of `tl_web_fetch` 1.1.0 / 1.0.0 | 980 | **Repair + flag** `TOOL_ALIAS`: map to `tl_web_fetch` | Same tool under old names (entity resolution) | `clean_activity` step 2, `clean_tools` alias table |
+| A12 | Status `succeeded` next to `success` | Status checked against the enum of its event type | 160 | **Repair + flag** `STATUS_SPELLING` | One spelling per value | `clean_activity` step 2 |
+| A13 | `status` missing (400 `llm.turn`, 338 `tool.call`) | Nulls broken down by `event_type` | 738 (730 rejected with this reason) | **Reject** `MISSING_REQUIRED_FIELD` | The outcome is the point of the row; it cannot be inferred | `clean_activity` step 5 |
+| A14 | `llm.turn` without `input_tokens` | Nulls by `event_type` | 333 | **Flag** `MISSING_INPUT_TOKENS` (never filled) | All 333 belong to the unknown agents' sessions, so none survive into the accepted data | `clean_activity` step 4 |
+| A15 | `llm.turn` without `output_tokens` | Nulls by `event_type` | 4,449 (4,098 accepted) | **Flag** `MISSING_OUTPUT_TOKENS`; value stays null | Spec makes the null-vs-zero choice ours. Proposed: **null-excluded** in averages and cost, effect shown on one metric (phase 5) | `clean_activity` step 4 |
+| A16 | `session.start` without `task_id` / `task_category` / `expected_tool_categories` | Nulls by `event_type` | 333 | **Flag** `MISSING_TASK`, keep the row | Rejecting would orphan the whole session. In practice all 333 are the unknown agents' sessions, already rejected as `UNKNOWN_AGENT_ID` | `clean_activity` step 4 |
+| A17 | Negative `latency_ms` (min −4,000) | `describe()` ranges | 411 | **Null + flag** `NEGATIVE_LATENCY_NULLED` | Impossible; latency is only a cross-check, the event itself is valid | `clean_activity` step 3 |
+| A18 | Negative `input_tokens` (min −12,655) | Ranges | 830 | **Null + flag** `NEGATIVE_INPUT_TOKENS_NULLED` | Impossible; keeps the turn in its trace | `clean_activity` step 3 |
+| A19 | `retry_number = -1` | Ranges | 321 | **Null + flag** `NEGATIVE_RETRY_NULLED` | Impossible (first attempt is 0) | `clean_activity` step 3 |
+| A20 | Tool call `finished_at` before its `event_time` | Compare the two UTC times | 1,618 | **Flag** `FINISHED_BEFORE_START` | The start (`event_time`) is still valid; only the end is doubtful | `clean_activity` step 3 |
+| A21 | Sessions with no `session.start` | Per-session structure on unique events | 200 sessions | **Reject** their rows as `ORPHAN_EVENT` | Spec definition of orphan | `clean_activity` step 5 |
+| A22 | Sessions with no terminal row (`session.end` / `session.error`) | Per-session structure | 2,248 sessions | **Keep**; excluded from duration and volume, counted as incomplete for metric 8 | Not wrong records, just incomplete sessions | phase 5 |
+| A23 | Gaps in `sequence_number` | Max sequence vs distinct sequences per session | 700 sessions (200 of them are the orphans) | **Keep**; such sessions are not trace-complete (metric 8) | Spec definition of trace completeness | phase 5 |
+| A24 | Traffic skew: `ag_004` = 47.3% of rows, `tn_001` = 61.7%, three sandbox instances ≈ 16% each | `value_counts(normalize=True)` | 443,889 rows for `ag_004` | **Keep**, report | Real load pattern; handled explicitly in Spark (M2) | profile only |
+| A25 | `injection_indicators` lists the same set in different orders (`a\|b` vs `b\|a`) | `value_counts()` | 1,651 rows re-ordered | **Repair** (no flag): sort the set; empty string still means "no indicator" | Ordering carries no meaning; sets must compare equal | `clean_activity` step 2 |
+| A26 | Do old agent versions keep running after the next launch? | Event times per version vs `launch_date` windows | 0 events outside their version's window | **Keep**: versions switch cleanly at `launch_date` | Confirms the Type-2 windows in `agents` (R6) | profile 2.10 |
+| A27 | `injection_indicators` value outside the spec's enum (`instruction_override`, `role_confusion`, `exfil_request`, `encoded_payload`, `tool_coercion`, `policy_probe`) | Split each list on `\|`, check every token against the enum | 0 | **Flag** `UNKNOWN_INJECTION_INDICATOR` (rule in place, nothing hit) | An unknown indicator would otherwise pass silently into `risk_indicators` | `clean_activity` step 2 |
+
+## Reference tables
+
+| ID | File | Problem | How detected | Count | Decision | Why | Where |
+|---|---|---|---|---|---|---|---|
+| R1 | tenants | One company under two ids: `tn_003 NILEBANK Ltd.` and `tn_004 nilebank` (same industry, region, onboarding time, contact) | Normalised name (lower case, punctuation and legal suffixes removed) + same `onboarded_at` | 1 alias | **Repair + flag** `TENANT_ALIAS`: keep both rows, add `canonical_tenant_id` (`tn_004 → tn_003`, lowest id wins); any record using `tn_004` is re-keyed | Entity resolution without losing the alias. Activity only uses `tn_003` today | `clean_tenants` |
+| R2 | tenants | `tn_005` region `eu-central-9` is not in the enum | Enum check | 1 | **Flag** `INVALID_REGION`, keep | The tenant is real and has traffic; the region is not needed for joins | `clean_tenants` |
+| R3 | tenants | `tn_005` has no `security_contact` | Null count | 1 | **Flag** `MISSING_SECURITY_CONTACT` | Informational field | `clean_tenants` |
+| R4 | tenants | `tn_006` is inactive but has 15,043 activity rows | `is_active` vs activity | 1 | **Keep** | Spec: inactive tenants still have legitimate history | `clean_tenants` |
+| R5 | agents | `ag_007` appears as `2.3.1` (line 14) and `v2.3.1` (line 23, last line of the file) with a different `agent_name` and `autonomy_level` (`semi_autonomous` vs `autonomous`); after removing the `v` the key `(agent_id, release_version)` repeats | Key uniqueness check after normalising | 1 | **Reject** line 23 as `DUPLICATE_EVENT_ID`; keep line 14, flag it `KEY_COLLISION_RESOLVED` | Rule: the row already in canonical format wins. It also matches the previous version 2.2.0 (`semi_autonomous`, lower-case name). For reference tables the natural key plays the role of the event id | `clean_agents` |
+| R6 | agents | Several versions per agent | Count per `agent_id` | 21 versions of 14 agents | **Type-2 dimension**: `agent_sk` surrogate key, `valid_from = launch_date`, `valid_to` = next version's launch date, `is_current` | Spec: `agent_sk` is the Type-2 key current at `event_time` | `clean_agents` |
+| R7 | agents | `ag_019` points to `sp_missing_profile`, which is not in `sandbox_policies.json` (50,419 activity rows) | Referential check | 1 | **Flag** `UNKNOWN_SANDBOX_PROFILE`, keep the agent and its activity | The activity is real. Policy violation cannot be computed for it: phase 4 leaves `policy_version_applied` / `is_policy_violation` null with a flag | `clean_agents`, phase 4 |
+| R8 | tools | `tl_vector_search 2.0.1` appears twice, identical | Exact-duplicate check | 1 | **Reject** the second as `DUPLICATE_EVENT_ID` | Exact copy | `clean_tools` |
+| R9 | tools | `tl_web_fetch` versions are named `web_fetch`, `http_get`, `webfetch` | Names per `tool_id` | 3 names | **Alias table** `tool_aliases` (every name → `tool_id`) | Lets activity rows that use old names resolve (A11) | `clean_tools` |
+| R10 | tools | `tl_code_exec` is category `code_exec` in 0.9.1 but `shell` in 0.9.0 | Categories per `tool_id` | 2 rows | **Flag** `CATEGORY_DIFFERS_BY_VERSION`; each version keeps its own category | We cannot tell which is wrong; the per-version value is what the catalogue says at the time. Matters for goal drift (M2) | `clean_tools` |
+| R11 | model_pricing | `mdl_kst_nano_1` has no input or output price, yet 29,084 turns use it | Null count; turns per model | 1 row | **Flag** `MISSING_PRICE`, keep null; never invent a price | Cost for those turns will be null and reported as such | `clean_model_pricing` |
+| R12 | model_pricing | `effective_to` always empty; `mdl_kst_pro_1` has two price rows | Null count | 5 rows | **Repair + flag** `EFFECTIVE_TO_DERIVED`: `effective_to` = next row's `effective_from` per model; the last row stays open | Cost must use the price effective at turn time | `clean_model_pricing` |
+
+## `sandbox_policies.json` (10 policy versions)
+
+| ID | Problem | How detected | Count | Decision | Why | Where |
+|---|---|---|---|---|---|---|
+| P1 | Nested JSON (tools, hosts, ports, scopes are arrays inside objects) | Structure | 10 versions | **Flatten** into `policies` (one row per version) + `policy_tools`, `policy_egress`, `policy_ports`, `policy_fs` | Tables can be joined; arrays cannot | `read_policies` |
+| P2 | `sp_research_std` v2 is valid until 2026-02-01 but v3 starts 2026-01-25 (7-day overlap) | Each version's `valid_to` vs the next version's `valid_from` | 1 overlap | **Repair + flag** `OVERLAP_TRIMMED`: `effective_to` of v2 = v3's `valid_from` (the higher version wins); original `valid_from` / `valid_to` kept | An event must match exactly one policy version | `clean_policies` |
+| P3 | `sp_ops_elevated` v4 has no `network` block | Key check | 1 | **Keep**, `egress_mode = deny_all`, flag `NO_NETWORK_BLOCK` | Spec: no network block means no egress at all (the audit log agrees: 3,705 `NO_NETWORK_POLICY` decisions) | `clean_policies` |
+| P4 | Egress allowlists contain wildcards (`*.public-data.example`, `*.status.kestrel.ai`, `*.pkg-mirror.example`) | Pattern scan | 3 patterns | **Phase 4**: match with `fnmatch`, never `==` | Spec: wildcards must be matched, not string-compared | `integrate.egress_violations` |
+
+## `network_flows.csv` (42,392 flows)
+
+| ID | Problem | How detected | Count | Decision | Why | Where |
+|---|---|---|---|---|---|---|
+| F1 | Timezone | All values ISO with `Z`; 99.8% of flows fall inside their session's activity window | all | **Keep** as UTC | Lines up with the activity clock | `clean_network_flows` |
+| F2 | Flows for sessions with no accepted `session.start` (sessions not in the activity at all) | Referential check | 84 | **Reject** `ORPHAN_EVENT` | Same rule as activity orphans | `clean_network_flows` |
+| F3 | `dst_host` empty: raw-IP connections (SMB, SSH, RDP and some HTTPS) | Nulls by protocol | 3,514 | **Flag** `MISSING_DST_HOST`, keep | A real connection to an IP; in phase 4 it matches no host allowlist entry | `clean_network_flows` |
+| F4 | `geo_country` empty | Null count | 2,088 | **Flag** `MISSING_GEO_COUNTRY` | Informational | `clean_network_flows` |
+| F5 | `flow_id` uniqueness | `is_unique` | 0 repeats | **Keep**; the check stays in code | Guards against a future redelivery | `clean_network_flows` |
+| F6 | `src_ip` ↔ `sandbox_instance_id` | Distinct counts both ways | 1 : 1 for all 28 | **Keep**; `src_ip` is the bridge to the SIEM | Makes the correlation key reliable | phase 4 |
+
+## `sandbox_audit.log` (184,005 lines)
+
+| ID | Problem | How detected | Count | Decision | Why | Where |
+|---|---|---|---|---|---|---|
+| S1 | Lines cut off mid-record (e.g. ending at `session=ss_09`) | Lines that do not match the regex | 524 | **Reject** `UNPARSEABLE_RECORD` with line number and raw text | Fields are missing; nothing reliable to keep | `read_sandbox_audit`, `clean_sandbox_audit` |
+| S2 | No year in the timestamp | Syslog format | all | **Repair**: year 2026 | The pack covers 2026-01-31 to 2026-03-31; no line crosses a year boundary | `parse_audit_time` |
+| S3 | No timezone; host-local time | Line time (read as UTC) minus the first activity event of the same session | +2.0 h on all 42 hosts (eu, me, us), constant over all 60 days | **Repair**: fixed UTC+02:00, subtract 2 h | Evidence-based; no DST change in late March, and the `us`/`me` hosts use the same clock | `parse_audit_time`, `estimate_audit_offset` |
+| S4 | `policy_version=-` (syslog null) | Count of `-` per field | 2,446 | **Null + flag** `MISSING_POLICY_VERSION` | `-` is the pack's null marker for syslog | `clean_sandbox_audit` |
+| S5 | Exact repeated lines | `raw_line.duplicated()` | 4 | **Reject** `DUPLICATE_EVENT_ID`; first line kept | No event id exists, so the declared natural key is the whole line (same second, host, session, action, target) | `clean_sandbox_audit` |
+| S6 | Lines whose session has no accepted `session.start` | Referential check | 0 | **Reject** `ORPHAN_EVENT` (rule in place, nothing hit) | Same rule as activity | `clean_sandbox_audit` |
+
+## `siem_alerts.json` (3,754 alerts)
+
+| ID | Problem | How detected | Count | Decision | Why | Where |
+|---|---|---|---|---|---|---|
+| J1 | Envelope + nested `destination` / `technique` objects | Structure | all | **Flatten** with `json_normalize`; dots become underscores | Tables need flat columns | `read_siem_alerts` |
+| J2 | Three different UTC offsets, one per source system: `corp-siem` +02:00 (1,912), `cloud-ids` −05:00 (1,251), `egress-proxy` +03:00 (591) | Offset per source system | all | **Repair**: convert to UTC, keep `detected_at_offset` for evidence | Offsets are explicit, and after conversion alerts trail their flows by a consistent 2–43 s (p5–p95), so the offsets are honest | `clean_siem_alerts` |
+| J3 | No `session_id` | Schema | all | **Phase 4**: correlate to flows on `source_ip = src_ip`, `destination_host = dst_ip`, `destination_port = dst_port`, flow between 60 s before and 5 s after the alert | Spec: declare the rule and tolerance, report matched / ambiguous / unmatched | `integrate.correlate_siem` |
+| J4 | `cloud-ids` alerts come from `10.44.*` addresses that never appear in the flows (rules ending `_external`) | `source_ip` vs flow `src_ip`, by source system | 1,251 | **Keep**, report as unmatchable; never force a match | Activity from outside Kestrel (spec: "do not force them") | phase 4 |
+| J5 | `severity` is the target system's opinion | Spec | — | **Keep** as an attribute, never used as our verdict | Spec | — |
+
+## Result of phase 3
+
+| Source | Received | Accepted | Rejected |
+|---|---|---|---|
+| `agent_activity.parquet` | 937,752 | 926,323 | 11,429 |
+| `network_flows.csv` | 42,392 | 42,308 | 84 |
+| `sandbox_audit.log` | 184,005 | 183,477 | 528 |
+| `siem_alerts.json` | 3,754 | 3,754 | 0 |
+| `agents.csv` | 22 | 21 | 1 |
+| `tools.csv` | 18 | 17 | 1 |
+
+Rejects by reason (activity): `DUPLICATE_EVENT_ID` 7,427 · `UNKNOWN_AGENT_ID` 1,332 · `UNKNOWN_TENANT_ID` 730 · `MISSING_REQUIRED_FIELD` 730 · `MALFORMED_TIMESTAMP` 708 · `INVALID_EVENT_TYPE` 302 · `ORPHAN_EVENT` 200.
+
+## Still open (to decide in phases 4 and 5)
+
+| # | Question | Proposed |
+|---|---|---|
+| 1 | Missing token counts in metrics: null-excluded or zero? | Null-excluded, with the zero version shown next to it on one metric |
+| 2 | SIEM correlation window | Flow between 60 s before and 5 s after the alert; show the sensitivity table |
+| 3 | Ambiguous SIEM matches (several flows) | Attach the nearest flow, flag `AMBIGUOUS_MATCH`, count separately |
+| 4 | Turns on `mdl_kst_nano_1` (no price) | `cost_usd` null + flag; report how many turns have no cost |
+| 5 | Raw data in git or an unzip step | Currently an unzip step (see `M1/README.md`) |
+
+## Change log
+
+| Date | Change |
+|---|---|
+| 2026-10-14 | First version: all problems from the profiling notebook and the phase 3 decisions |
+| 2026-10-14 | Profiling made generic (no hard-coded ids); notebook findings now use the same IDs as this file |
+| 2026-10-14 | Added A27 (injection-indicator enum check); corrected A1 redelivery delay (1 s to 10 min, not 55 min) |
