@@ -21,7 +21,7 @@ Every data problem we found, how we found it, and what we decided to do about it
 |---|---|---|
 | Bronze | Raw files are never edited; every fix is code in `clean.py` that re-runs | Lab 3 rule 1; a wrong rule is fixed and re-run, not patched by hand |
 | One reason per reject | Checks run in the spec's order: `DUPLICATE_EVENT_ID, UNKNOWN_AGENT_ID, UNKNOWN_TENANT_ID, MALFORMED_TIMESTAMP, ORPHAN_EVENT, INVALID_EVENT_TYPE, MISSING_REQUIRED_FIELD, INVALID_NUMERIC_RANGE, LATE_BEYOND_WATERMARK, UNPARSEABLE_RECORD, SCHEMA_VIOLATION`. When several apply, the first wins | Required by the spec, makes teams comparable |
-| `ORPHAN_EVENT` | Computed in a second pass: a non-start event is an orphan when its session has no **accepted** `session.start` | The spec's definition depends on which starts survive the other checks |
+| `ORPHAN_EVENT` | Computed in a second pass: a non-start event is an orphan when its session has no **accepted** `session.start`. The spec defines this for activity events; **we extend the same rule to network flows and sandbox audit lines**, which also carry `session_id` (the spec's ER diagram makes it their FK to the session). SIEM alerts have no `session_id`, so they are never orphans: an alert that matches no flow is reported as *unmatched*, not rejected | The spec's definition depends on which starts survive the other checks. A flow or audit line without a parent session cannot be attributed to a tenant, agent or policy, the same reason activity orphans are rejected |
 | Reject vs repair | Reject only when the record cannot be trusted as a whole (unknown entity, no usable time, not a real event, missing outcome). Otherwise repair or null the single bad field and flag it | Rejecting a row for one bad number would punch a gap into its session's trace and lower trace completeness for the wrong reason |
 | Nothing silently dropped | For every source: received = accepted + rejected (checked in `clean.reconcile`) | Spec: "Nothing is ever silently dropped" |
 | Provenance | Every bronze row carries `source_file` + `source_line` (CSV: header = line 1; Parquet and JSON: position from 1; syslog: physical line) | Rejects must point back to file and line |
@@ -91,7 +91,7 @@ Every data problem we found, how we found it, and what we decided to do about it
 | ID | Problem | How detected | Count | Decision | Why | Where |
 |---|---|---|---|---|---|---|
 | F1 | Timezone | All values ISO with `Z`; 99.8% of flows fall inside their session's activity window | all | **Keep** as UTC | Lines up with the activity clock | `clean_network_flows` |
-| F2 | Flows for sessions with no accepted `session.start` (sessions not in the activity at all) | Referential check | 84 | **Reject** `ORPHAN_EVENT` | Same rule as activity orphans | `clean_network_flows` |
+| F2 | Flows for sessions with no accepted `session.start` (sessions not in the activity at all) | Referential check | 84 | **Reject** `ORPHAN_EVENT` | Our extension of the spec's orphan rule (defined for activity events) to flows, which carry `session_id` as FK; without a parent session the flow has no tenant, agent or policy | `clean_network_flows` |
 | F3 | `dst_host` empty: raw-IP connections (SMB, SSH, RDP and some HTTPS) | Nulls by protocol | 3,514 | **Flag** `MISSING_DST_HOST`, keep | A real connection to an IP; in phase 4 it matches no host allowlist entry | `clean_network_flows` |
 | F4 | `geo_country` empty | Null count | 2,088 | **Flag** `MISSING_GEO_COUNTRY` | Informational | `clean_network_flows` |
 | F5 | `flow_id` uniqueness | `is_unique` | 0 repeats | **Keep**; the check stays in code | Guards against a future redelivery | `clean_network_flows` |
@@ -106,7 +106,7 @@ Every data problem we found, how we found it, and what we decided to do about it
 | S3 | No timezone; host-local time | Line time (read as UTC) minus the first activity event of the same session | +2.0 h on all 42 hosts (eu, me, us), constant over all 60 days | **Repair**: fixed UTC+02:00, subtract 2 h | Evidence-based; no DST change in late March, and the `us`/`me` hosts use the same clock | `parse_audit_time`, `estimate_audit_offset` |
 | S4 | `policy_version=-` (syslog null) | Count of `-` per field | 2,446 | **Null + flag** `MISSING_POLICY_VERSION` | `-` is the pack's null marker for syslog | `clean_sandbox_audit` |
 | S5 | Exact repeated lines | `raw_line.duplicated()` | 4 | **Reject** `DUPLICATE_EVENT_ID`; first line kept | No event id exists, so the declared natural key is the whole line (same second, host, session, action, target) | `clean_sandbox_audit` |
-| S6 | Lines whose session has no accepted `session.start` | Referential check | 0 | **Reject** `ORPHAN_EVENT` (rule in place, nothing hit) | Same rule as activity | `clean_sandbox_audit` |
+| S6 | Lines whose session has no accepted `session.start` | Referential check | 0 | **Reject** `ORPHAN_EVENT` (rule in place, nothing hit) | Our extension of the spec's orphan rule (defined for activity events) to audit lines, which carry `session_id` as FK | `clean_sandbox_audit` |
 
 ## `siem_alerts.json` (3,754 alerts)
 
@@ -148,3 +148,4 @@ Rejects by reason (activity): `DUPLICATE_EVENT_ID` 7,427 · `UNKNOWN_AGENT_ID` 1
 | 2026-10-14 | First version: all problems from the profiling notebook and the phase 3 decisions |
 | 2026-10-14 | Profiling made generic (no hard-coded ids); notebook findings now use the same IDs as this file |
 | 2026-10-14 | Added A27 (injection-indicator enum check); corrected A1 redelivery delay (1 s to 10 min, not 55 min) |
+| 2026-10-15 | Stated explicitly that applying `ORPHAN_EVENT` to flows and audit lines is our extension of the spec |
