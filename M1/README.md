@@ -123,15 +123,8 @@ Drop `--no-db` to also load Postgres (start it first with `docker compose up -d 
 | `output/reconciliation.csv` | per source: received = accepted + rejected |
 | `output/clean_log.csv` | rows changed by every cleaning step |
 
-Current numbers: 937,752 activity rows become 926,323 accepted plus 11,429 rejected. Across all sources, 12,043 records are rejected, and every source reconciles exactly.
+Current numbers: 937,752 activity rows become 927,053 accepted plus 10,699 rejected. Across all sources, 11,313 records are rejected, and every source reconciles exactly.
 
-## Decisions taken in phase 3 (to be written up in `docs/`)
+## Cleaning decisions
 
-| Topic | Decision |
-|---|---|
-| Timezones | Activity, flows: UTC (every `event_time` format arrives ~1 s before `ingest_time`; `dd/mm/yyyy` is day-first). Audit log: fixed UTC+2 on all 42 hosts, no DST, year 2026. SIEM: explicit offsets converted |
-| Dedup | Activity: `event_id`, earliest `ingest_time` wins. Audit log: identical line. Flows/SIEM: `flow_id` / `alert_id` (no repeats). Reference tables: natural key |
-| Entity resolution | `tn_004 → tn_003` (same company); `v2.3.1 → 2.3.1`; conflicting `ag_007 v2.3.1` row rejected, canonical row kept; `http_get` / `webfetch → tl_web_fetch` |
-| Repairs (flagged) | `succeeded → success`; negative `latency_ms` / `input_tokens` / `retry_number` set to null; indicator lists sorted |
-| Kept and flagged | missing token counts, `session.start` without `task_id`, `finished_at` before `event_time`, raw-IP flows, missing prices, invalid tenant region |
-| Rejected | first reason in the spec's order; `ORPHAN_EVENT` is computed after the other checks, against accepted `session.start` rows only |
+Every data problem, how it was detected, its count and the decision taken (with the function that implements it) is logged in [`decisions.md`](decisions.md).

@@ -1,6 +1,6 @@
 """Phase 3: clean every bronze frame into a silver frame, plus one rejects table.
 
-The order follows Lab 3, because each step makes the next step's numbers true:
+The order is fixed, because each step makes the next step's numbers true:
 timestamps (types) -> consistency and entity resolution -> invalid values ->
 missing values -> duplicates and the rejection engine.
 
@@ -35,7 +35,7 @@ POLICY_FRAMES = ("policies", "policy_tools", "policy_egress", "policy_ports", "p
 # =========================================================================================
 
 class StepLog:
-    """Rows changed per step (Lab 3: count before and after)."""
+    """Rows changed per step, so the effect of every step can be counted."""
 
     def __init__(self) -> None:
         self.rows: list[dict] = []
@@ -115,7 +115,7 @@ def parse_iso_utc(raw: pd.Series) -> pd.Series:
 
 
 def classify_timestamp_format(raw: pd.Series) -> pd.Series:
-    """Label each raw activity timestamp with its format (Lab 3 §5: label first, then parse)."""
+    """Label each raw activity timestamp with its format (label first, then parse each group with its own rule)."""
     text = raw.astype("string")
     conditions = [
         text.str.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})", na=False),
@@ -340,14 +340,50 @@ def _normalise_indicators(raw: pd.Series) -> pd.Series:
     return raw.map(mapping)
 
 
+def learn_error_class_status(a: pd.DataFrame) -> dict:
+    """error_class -> status, learned from the tool calls whose status is already canonical.
+
+    An empty error_class is its own key ("<none>"). A key is kept only if it always goes with the
+    same status. In this pack: <none> -> success, POLICY_DENIED -> denied, TIMEOUT -> timeout,
+    every other class -> failure, with no exceptions.
+    """
+    known = a[a["event_type"].eq("tool.call") & a["status"].isin(config.TOOL_STATUSES)]
+    by_key = known.groupby(known["error_class"].fillna("<none>"))["status"].unique()
+    return {k: v[0] for k, v in by_key.items() if len(v) == 1}
+
+
+def derive_missing_status(a: pd.DataFrame, error_class_status: dict) -> pd.Series:
+    """Status for rows that lost it (None where not derivable).
+
+    tool.call  from error_class through ``error_class_status`` (see learn_error_class_status).
+    other      if every row of that event type that has a status has the same one (llm.turn:
+               always 'ok'), a missing status gets that value.
+    Rows that cannot be derived keep a null status and are rejected as MISSING_REQUIRED_FIELD.
+    """
+    out = pd.Series(None, index=a.index, dtype=object)
+    missing = a["status"].isna()
+    tool = a["event_type"].eq("tool.call")
+    rows = missing & tool
+    out[rows] = a.loc[rows, "error_class"].fillna("<none>").map(error_class_status)
+    for event_type in a.loc[missing & ~tool, "event_type"].dropna().unique():
+        same_type = a["event_type"].eq(event_type)
+        values = a.loc[same_type & ~missing, "status"].unique()
+        if len(values) == 1:
+            out[missing & same_type] = values[0]
+    return out
+
+
 def clean_activity(bronze: pd.DataFrame, tenants: pd.DataFrame, agents: pd.DataFrame,
                    tool_aliases: pd.DataFrame, log: StepLog) -> tuple[pd.DataFrame, pd.DataFrame]:
     """agent_activity.parquet -> (accepted silver rows, rejects).
 
     Declared decisions (see the data dictionary):
       dedup             natural key event_id; keep the copy with the earliest ingest_time
-      repaired+flagged  'v' version prefix, tenant aliases, legacy tool names, 'succeeded'
-      nulled+flagged    negative latency_ms / input_tokens / output_tokens / retry_number
+      repaired+flagged  'v' version prefix, tenant aliases, legacy tool names,
+                        status of 'succeeded' rows and missing status taken from error_class
+                        (tool calls) or the event type (turns)
+      sign repaired     negative latency_ms / input_tokens (flipped signs, flagged)
+      nulled+flagged    negative output_tokens / retry_number
       flagged only      finished_at before event_time, missing token counts,
                         session.start without task_id, epoch / day-first timestamps
       rejected          everything config.REJECT_REASONS covers (first reason wins)
@@ -384,10 +420,16 @@ def clean_activity(bronze: pd.DataFrame, tenants: pd.DataFrame, agents: pd.DataF
     log.add(src, "tool_id not in tools.csv (kept, flagged)",
             add_flag(a, a["tool_id"].notna() & ~a["tool_id"].isin(tool_map.values), "UNKNOWN_TOOL"))
 
-    status = a["status"].str.strip().str.lower()
-    respelled = status.eq("succeeded")
-    a["status"] = status.replace({"succeeded": "success"})
-    log.add(src, "status: 'succeeded' -> 'success'", add_flag(a, respelled, "STATUS_SPELLING"))
+    a["status"] = a["status"].str.strip().str.lower()
+    error_class_status = learn_error_class_status(a)
+    # 'succeeded' is not a spelling of success: it replaced the status of tool calls of every
+    # outcome (its error_class rate matches all tool calls, its latencies and retries match the
+    # error_class). So its status comes from error_class, like a missing one.
+    respelled = a["status"].eq("succeeded")
+    a.loc[respelled, "status"] = a.loc[respelled, "error_class"].fillna("<none>").map(error_class_status)
+    log.add(src, "status 'succeeded' -> taken from error_class", add_flag(a, respelled, "STATUS_SPELLING"))
+    log.add(src, "  of which carry an error_class (not a success, flagged)",
+            add_flag(a, respelled & a["error_class"].notna(), "STATUS_ERROR_CLASS_CONFLICT"))
 
     before = a["injection_indicators"].copy()
     a["injection_indicators"] = _normalise_indicators(a["injection_indicators"])
@@ -402,9 +444,15 @@ def clean_activity(bronze: pd.DataFrame, tenants: pd.DataFrame, agents: pd.DataF
     log.add(src, "agent belongs to another tenant (kept, flagged)",
             add_flag(a, row_agent_tenant.notna() & row_agent_tenant.ne(a["tenant_id"]) & a["tenant_id"].isin(tenants["tenant_id"]), "TENANT_AGENT_MISMATCH"))
 
-    # --- 3. Invalid values: impossible -> null + flag ------------------------------------
-    for column, flag in [("latency_ms", "NEGATIVE_LATENCY_NULLED"), ("input_tokens", "NEGATIVE_INPUT_TOKENS_NULLED"),
-                         ("output_tokens", "NEGATIVE_OUTPUT_TOKENS_NULLED"), ("retry_number", "NEGATIVE_RETRY_NULLED")]:
+    # --- 3. Invalid values -----------------------------------------------------------------
+    # Negative latency_ms / input_tokens are flipped signs: their absolute values follow the
+    # distribution of the positive values (profiling 2.7), so the sign is repaired.
+    for column, flag in [("latency_ms", "LATENCY_SIGN_FLIPPED"), ("input_tokens", "INPUT_TOKENS_SIGN_FLIPPED")]:
+        negative = a[column].lt(0).fillna(False)
+        log.add(src, f"{column} < 0 -> absolute value", add_flag(a, negative, flag))
+        a.loc[negative, column] = a.loc[negative, column].abs()
+    # No evidence of a flipped sign for these: the true value is unknown -> null + flag.
+    for column, flag in [("output_tokens", "NEGATIVE_OUTPUT_TOKENS_NULLED"), ("retry_number", "NEGATIVE_RETRY_NULLED")]:
         negative = a[column].lt(0).fillna(False)
         log.add(src, f"{column} < 0 -> null", add_flag(a, negative, flag))
         a.loc[negative, column] = pd.NA
@@ -415,6 +463,12 @@ def clean_activity(bronze: pd.DataFrame, tenants: pd.DataFrame, agents: pd.DataF
 
     # --- 4. Missing values: structural nulls are fine, defects get a flag ----------------
     turn, start = a["event_type"].eq("llm.turn"), a["event_type"].eq("session.start")
+    derived = derive_missing_status(a, error_class_status)
+    log.add(src, "status missing on tool.call -> derived from error_class (flagged)",
+            (derived.notna() & a["event_type"].eq("tool.call")).sum())
+    log.add(src, "status missing on llm.turn -> derived (flagged)", (derived.notna() & turn).sum())
+    add_flag(a, derived.notna(), "STATUS_DERIVED")
+    a["status"] = a["status"].fillna(derived)
     log.add(src, "llm.turn without input_tokens (flagged)",
             add_flag(a, turn & bronze["input_tokens"].isna(), "MISSING_INPUT_TOKENS"))
     log.add(src, "llm.turn without output_tokens (flagged)",
@@ -429,8 +483,10 @@ def clean_activity(bronze: pd.DataFrame, tenants: pd.DataFrame, agents: pd.DataF
     known_agent = pd.MultiIndex.from_frame(a[["agent_id", "release_version"]]).isin(
         pd.MultiIndex.from_frame(agents[["agent_id", "release_version"]]))
 
+    # Required = filled on "all" rows in the Dataset Description (3.5), plus the fields that
+    # identify what a turn or tool call used (model -> pricing FK, tool + version -> tools FK).
     required = ["event_id", "event_time", "ingest_time", "sequence_number", "event_type", "session_id",
-                "tenant_id", "agent_id", "release_version", "status"]
+                "tenant_id", "agent_id", "release_version", "sandbox_instance_id", "status"]
     missing = a[required].isna().any(axis=1)
     missing |= turn & a["model_id"].isna()
     missing |= a["event_type"].eq("tool.call") & (a["tool_id"].isna() | a["tool_version"].isna())
@@ -630,7 +686,7 @@ def clean_all(bronze: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
 
 
 def silver_checks(silver: dict[str, pd.DataFrame]) -> pd.Series:
-    """Promises the silver layer makes (Lab 3 §9). All must be True."""
+    """Promises the silver layer makes. All must be True."""
     act, rej = silver["activity"], silver["rejects"]
     utc = "datetime64[ns, UTC]"
     return pd.Series({

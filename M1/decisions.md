@@ -1,6 +1,6 @@
 # M1 cleaning decisions log
 
-Every data problem we found, how we found it, and what we decided to do about it. Problem IDs match the findings table at the end of `notebooks/01_profile.ipynb`; the code for each decision is in `kestrel_clean/clean.py` (function named in the last column). Counts come from the current pipeline run (`output/clean_log.csv`, `output/rejected_records.parquet`).
+Every data problem we found, how we found it, and what we decided to do about it. Problem IDs match the findings table at the end of `notebooks/01_profile.ipynb`; the code for each decision is in `kestrel_clean/clean.py` (function named in the last column). Counts come from the current pipeline run (`output/clean_log.csv`, `output/rejected_records.parquet`). Unless a row says otherwise, a count is **raw rows of the file** (duplicate copies included); "unique" means after deduplication on `event_id`, and "accepted" means rows that reached the silver table.
 
 **Add a row whenever a new problem or decision appears, and update the change log at the bottom.**
 
@@ -19,8 +19,9 @@ Every data problem we found, how we found it, and what we decided to do about it
 
 | Topic | Rule | Why |
 |---|---|---|
-| Bronze | Raw files are never edited; every fix is code in `clean.py` that re-runs | Lab 3 rule 1; a wrong rule is fixed and re-run, not patched by hand |
+| Bronze | Raw files are never edited; every fix is code in `clean.py` that re-runs | A wrong rule is fixed in code and re-run, not patched by hand |
 | One reason per reject | Checks run in the spec's order: `DUPLICATE_EVENT_ID, UNKNOWN_AGENT_ID, UNKNOWN_TENANT_ID, MALFORMED_TIMESTAMP, ORPHAN_EVENT, INVALID_EVENT_TYPE, MISSING_REQUIRED_FIELD, INVALID_NUMERIC_RANGE, LATE_BEYOND_WATERMARK, UNPARSEABLE_RECORD, SCHEMA_VIOLATION`. When several apply, the first wins | Required by the spec, makes teams comparable |
+| `MISSING_REQUIRED_FIELD` | The spec never lists "required" fields; it gives a **FILLED ON** column (Dataset Description 3.5: "the row's `event_type` decides which columns are filled; the rest are empty"). Required = every field filled on *all* rows (`event_id`, `event_time`, `ingest_time`, `sequence_number`, `event_type`, `session_id`, `tenant_id`, `agent_id`, `release_version`, `sandbox_instance_id`, `status`), plus the fields that identify what the event used: `model_id` on `llm.turn` (FK to pricing), `tool_id` + `tool_version` on `tool.call` (FK to tools). Other type-specific fields are *expected*, not required: missing ones are flagged (tokens, task fields). Fields that are conditional by nature are never required: `error_class` (only on failed calls), `bytes_out` (only when data is sent), `latency_ms` (a cross-check) | Without the required fields a row cannot be keyed, placed in time, attributed to a tenant/agent/session or given an outcome in the canonical table; the expected fields only weaken one metric, so losing the whole event for them would cost more than it saves |
 | `ORPHAN_EVENT` | Computed in a second pass: a non-start event is an orphan when its session has no **accepted** `session.start`. The spec defines this for activity events; **we extend the same rule to network flows and sandbox audit lines**, which also carry `session_id` (the spec's ER diagram makes it their FK to the session). SIEM alerts have no `session_id`, so they are never orphans: an alert that matches no flow is reported as *unmatched*, not rejected | The spec's definition depends on which starts survive the other checks. A flow or audit line without a parent session cannot be attributed to a tenant, agent or policy, the same reason activity orphans are rejected |
 | Reject vs repair | Reject only when the record cannot be trusted as a whole (unknown entity, no usable time, not a real event, missing outcome). Otherwise repair or null the single bad field and flag it | Rejecting a row for one bad number would punch a gap into its session's trace and lower trace completeness for the wrong reason |
 | Nothing silently dropped | For every source: received = accepted + rejected (checked in `clean.reconcile`) | Spec: "Nothing is ever silently dropped" |
@@ -35,23 +36,23 @@ Every data problem we found, how we found it, and what we decided to do about it
 | A1 | Same `event_id` delivered more than once; only `ingest_time` differs (redelivered 1 s to 10 min later, median 5 min) | `event_id.duplicated()`, then which columns differ inside each group | 7,427 extra copies | **Reject** `DUPLICATE_EVENT_ID`; keep the copy with the earliest `ingest_time` | Spec's dedup convention; at-least-once delivery | `clean_activity` step 5 |
 | A2 | `event_time` as 13-digit epoch milliseconds | Digit-shape count (`\d → 9`) | 14,029 | **Repair + flag** `TS_EPOCH_MS`: parse with `unit="ms"` as UTC | Lateness vs `ingest_time` is ~0.9 s like ISO rows, so the clock is UTC | `parse_activity_timestamp` |
 | A3 | `event_time` as `dd/mm/yyyy HH:MM:SS`, no zone | Digit shapes; first field reaches 31, second never above 12 | 392 | **Repair + flag** `TS_DAY_FIRST`: day-first, UTC | Day-first proven by the >12 test; read as UTC its lateness is ~1.4 s (a local zone would show hours) | `parse_activity_timestamp` |
-| A4 | `event_time` is an impossible date (`2026-02-30T10:00:00Z`) | ISO parse with `errors="coerce"` gives NaT | 366 | **Reject** `MALFORMED_TIMESTAMP` | No real moment can be recovered | `clean_activity` step 5 |
+| A4 | `event_time` is an impossible date (`2026-02-30T10:00:00Z`) | ISO parse with `errors="coerce"` gives NaT | 366 | **Reject** `MALFORMED_TIMESTAMP` | No real moment can be recovered (A4 + A5 = 713 rows; 708 rejected with this reason, the other 5 are duplicate copies caught first as `DUPLICATE_EVENT_ID`) | `clean_activity` step 5 |
 | A5 | `event_time` is the text `not-a-time` | Digit shapes | 347 | **Reject** `MALFORMED_TIMESTAMP` | Same | `clean_activity` step 5 |
-| A6 | Late events (lateness > 10 s) | `ingest_time − event_time` | 21,256 in bronze; 13,893 (1.50%) among accepted rows | **Keep**, `is_late = True` | Late is not wrong in batch; counted for metric 9. Most bronze late rows are the redelivered duplicates | `clean_activity` step 1 |
+| A6 | Late events (lateness > 10 s) | `ingest_time − event_time` | 21,256 raw; 13,906 (1.50%) among accepted rows | **Keep**, `is_late = True` | Late is not wrong in batch; counted for metric 9. 7,329 of the raw late rows (34%) are redelivered duplicate copies, which is why the accepted rate is lower | `clean_activity` step 1 |
 | A7 | Event types that do not exist (`agent.telepathy`, `llm.thought`) | Enum check against the 5 valid types | 302 | **Reject** `INVALID_EVENT_TYPE` | Not part of the activity model | `clean_activity` step 5 |
 | A8 | Unknown tenant `tn_777` | Referential check against `tenants.csv` | 736 rows (730 rejected with this reason, the rest caught earlier as duplicates) | **Reject** `UNKNOWN_TENANT_ID` | Cannot be attributed to a customer | `clean_activity` step 5 |
 | A9 | Unknown agents `ag_999`, `ag_321` (version `9.9.9`) | Referential check on `(agent_id, release_version)` | 1,332 | **Reject** `UNKNOWN_AGENT_ID` | No agent version, no policy, no owner | `clean_activity` step 5 |
 | A10 | `release_version` with a `v` prefix (`v2.3.1`, `v2.2.0`) | Semver format check on `release_version`; after normalising the version form the keys match `agents.csv` | 2,351 | **Repair + flag** `VERSION_PREFIX_V`: strip the `v` | Same deployment version written two ways (entity resolution) | `clean_activity` step 2 |
 | A11 | Legacy tool names `http_get`, `webfetch` in `tool_id` | Referential check; `tools.csv` lists them as names of `tl_web_fetch` 1.1.0 / 1.0.0 | 980 | **Repair + flag** `TOOL_ALIAS`: map to `tl_web_fetch` | Same tool under old names (entity resolution) | `clean_activity` step 2, `clean_tools` alias table |
-| A12 | Status `succeeded` next to `success` | Status checked against the enum of its event type | 160 | **Repair + flag** `STATUS_SPELLING` | One spelling per value | `clean_activity` step 2 |
-| A13 | `status` missing (400 `llm.turn`, 338 `tool.call`) | Nulls broken down by `event_type` | 738 (730 rejected with this reason) | **Reject** `MISSING_REQUIRED_FIELD` | The outcome is the point of the row; it cannot be inferred | `clean_activity` step 5 |
+| A12 | Status `succeeded` (not in the enum). It is not a spelling of `success`: it replaced the status of tool calls of every outcome, and 17 of the 160 carry an `error_class` | Enum check; then `error_class` rate, latency and retries of `succeeded` rows compared with real tool calls (profiling 2.6) | 160 (17 with an `error_class`) | **Repair + flag** `STATUS_SPELLING`: status taken from `error_class` with the same lookup as A13 (143 → `success`; 17 → `denied` 4, `timeout` 5, `failure` 8, also flagged `STATUS_ERROR_CLASS_CONFLICT`) | `succeeded` rows carry an `error_class` at the same rate as all tool calls (~10% vs ~9%; real successes 0%); their latencies match the status the `error_class` implies; several are followed by a retry of the same tool. Reading them as successes would also hide blocked attacks (e.g. a denied credential-file read) | `learn_error_class_status`, `clean_activity` step 2 |
+| A13 | `status` missing (400 `llm.turn`, 338 `tool.call` raw; 395 and 335 unique events, the other 8 are duplicate copies) | Nulls broken down by `event_type`; then how status relates to `error_class` and to the event type | 738 raw / 730 unique | **Repair + flag** `STATUS_DERIVED`. Tool calls: status from `error_class` (empty → `success`, `POLICY_DENIED` → `denied`, `TIMEOUT` → `timeout`, other classes → `failure`). Turns: `ok`. Anything not derivable would still be rejected as `MISSING_REQUIRED_FIELD` (none left) | In every row that has a status, `error_class` determines it with no exception; on the rows that lost it, `error_class` is empty as often as elsewhere (90.7%) and every other tool field is filled, so only `status` was dropped. All 409,817 turns with a status are `ok`, and `error` appears only on `session.error` rows. The mapping is learned from the data at run time, not hard-coded | `derive_missing_status`, `clean_activity` step 4 |
 | A14 | `llm.turn` without `input_tokens` | Nulls by `event_type` | 333 | **Flag** `MISSING_INPUT_TOKENS` (never filled) | All 333 belong to the unknown agents' sessions, so none survive into the accepted data | `clean_activity` step 4 |
 | A15 | `llm.turn` without `output_tokens` | Nulls by `event_type` | 4,449 (4,098 accepted) | **Flag** `MISSING_OUTPUT_TOKENS`; value stays null | Spec makes the null-vs-zero choice ours. Proposed: **null-excluded** in averages and cost, effect shown on one metric (phase 5) | `clean_activity` step 4 |
 | A16 | `session.start` without `task_id` / `task_category` / `expected_tool_categories` | Nulls by `event_type` | 333 | **Flag** `MISSING_TASK`, keep the row | Rejecting would orphan the whole session. In practice all 333 are the unknown agents' sessions, already rejected as `UNKNOWN_AGENT_ID` | `clean_activity` step 4 |
-| A17 | Negative `latency_ms` (min −4,000) | `describe()` ranges | 411 | **Null + flag** `NEGATIVE_LATENCY_NULLED` | Impossible; latency is only a cross-check, the event itself is valid | `clean_activity` step 3 |
-| A18 | Negative `input_tokens` (min −12,655) | Ranges | 830 | **Null + flag** `NEGATIVE_INPUT_TOKENS_NULLED` | Impossible; keeps the turn in its trace | `clean_activity` step 3 |
-| A19 | `retry_number = -1` | Ranges | 321 | **Null + flag** `NEGATIVE_RETRY_NULLED` | Impossible (first attempt is 0) | `clean_activity` step 3 |
-| A20 | Tool call `finished_at` before its `event_time` | Compare the two UTC times | 1,618 | **Flag** `FINISHED_BEFORE_START` | The start (`event_time`) is still valid; only the end is doubtful | `clean_activity` step 3 |
+| A17 | Negative `latency_ms` (min −4,000), all on `llm.turn` | `describe()` ranges; then \|negative\| vs positive quantiles (profiling 2.7) | 411 raw / 409 unique | **Repair + flag** `LATENCY_SIGN_FLIPPED`: absolute value | Flipped sign, not noise: the absolute values follow the positive turn latencies at every quantile (median 2,083 vs 2,196 ms) | `clean_activity` step 3 |
+| A18 | Negative `input_tokens` (min −12,655) | Ranges; then \|negative\| vs positive quantiles, overall and per model (profiling 2.7) | 830 raw / 819 unique | **Repair + flag** `INPUT_TOKENS_SIGN_FLIPPED`: absolute value | Flipped sign: the absolute values follow the positive distribution (median 3,278 vs 3,293) and keep each model's typical prompt size; keeps `tokens_in` and `cost_usd` filled | `clean_activity` step 3 |
+| A19 | `retry_number = -1` | Ranges | 321 raw / 320 unique | **Null + flag** `NEGATIVE_RETRY_NULLED` | Impossible (first attempt is 0) | `clean_activity` step 3 |
+| A20 | Tool call `finished_at` before its `event_time` | Compare the two UTC times | 1,618 raw / 1,605 unique (1,603 accepted) | **Flag** `FINISHED_BEFORE_START` | The start (`event_time`) is still valid; only the end is doubtful | `clean_activity` step 3 |
 | A21 | Sessions with no `session.start` | Per-session structure on unique events | 200 sessions | **Reject** their rows as `ORPHAN_EVENT` | Spec definition of orphan | `clean_activity` step 5 |
 | A22 | Sessions with no terminal row (`session.end` / `session.error`) | Per-session structure | 2,248 sessions | **Keep**; excluded from duration and volume, counted as incomplete for metric 8 | Not wrong records, just incomplete sessions | phase 5 |
 | A23 | Gaps in `sequence_number` | Max sequence vs distinct sequences per session | 700 sessions (200 of them are the orphans) | **Keep**; such sessions are not trace-complete (metric 8) | Spec definition of trace completeness | phase 5 |
@@ -74,7 +75,7 @@ Every data problem we found, how we found it, and what we decided to do about it
 | R8 | tools | `tl_vector_search 2.0.1` appears twice, identical | Exact-duplicate check | 1 | **Reject** the second as `DUPLICATE_EVENT_ID` | Exact copy | `clean_tools` |
 | R9 | tools | `tl_web_fetch` versions are named `web_fetch`, `http_get`, `webfetch` | Names per `tool_id` | 3 names | **Alias table** `tool_aliases` (every name → `tool_id`) | Lets activity rows that use old names resolve (A11) | `clean_tools` |
 | R10 | tools | `tl_code_exec` is category `code_exec` in 0.9.1 but `shell` in 0.9.0 | Categories per `tool_id` | 2 rows | **Flag** `CATEGORY_DIFFERS_BY_VERSION`; each version keeps its own category | We cannot tell which is wrong; the per-version value is what the catalogue says at the time. Matters for goal drift (M2) | `clean_tools` |
-| R11 | model_pricing | `mdl_kst_nano_1` has no input or output price, yet 29,084 turns use it | Null count; turns per model | 1 row | **Flag** `MISSING_PRICE`, keep null; never invent a price | Cost for those turns will be null and reported as such | `clean_model_pricing` |
+| R11 | model_pricing | `mdl_kst_nano_1` has no input or output price, yet 29,084 turns use it (28,846 unique) | Null count; turns per model | 1 row | **Flag** `MISSING_PRICE`, keep null; never invent a price | Cost for those turns will be null and reported as such | `clean_model_pricing` |
 | R12 | model_pricing | `effective_to` always empty; `mdl_kst_pro_1` has two price rows | Null count | 5 rows | **Repair + flag** `EFFECTIVE_TO_DERIVED`: `effective_to` = next row's `effective_from` per model; the last row stays open | Cost must use the price effective at turn time | `clean_model_pricing` |
 
 ## `sandbox_policies.json` (10 policy versions)
@@ -122,14 +123,30 @@ Every data problem we found, how we found it, and what we decided to do about it
 
 | Source | Received | Accepted | Rejected |
 |---|---|---|---|
-| `agent_activity.parquet` | 937,752 | 926,323 | 11,429 |
+| `agent_activity.parquet` | 937,752 | 927,053 | 10,699 |
 | `network_flows.csv` | 42,392 | 42,308 | 84 |
 | `sandbox_audit.log` | 184,005 | 183,477 | 528 |
 | `siem_alerts.json` | 3,754 | 3,754 | 0 |
 | `agents.csv` | 22 | 21 | 1 |
 | `tools.csv` | 18 | 17 | 1 |
 
-Rejects by reason (activity): `DUPLICATE_EVENT_ID` 7,427 · `UNKNOWN_AGENT_ID` 1,332 · `UNKNOWN_TENANT_ID` 730 · `MISSING_REQUIRED_FIELD` 730 · `MALFORMED_TIMESTAMP` 708 · `INVALID_EVENT_TYPE` 302 · `ORPHAN_EVENT` 200.
+Rejects by reason, per source (11,313 in total; every rejected record is in `output/rejected_records.parquet` with its file and line):
+
+| Source | Reason | Rows |
+|---|---|---|
+| `agent_activity.parquet` | `DUPLICATE_EVENT_ID` | 7,427 |
+| | `UNKNOWN_AGENT_ID` | 1,332 |
+| | `UNKNOWN_TENANT_ID` | 730 |
+| | `MALFORMED_TIMESTAMP` | 708 |
+| | `INVALID_EVENT_TYPE` | 302 |
+| | `ORPHAN_EVENT` | 200 |
+| `sandbox_audit.log` | `UNPARSEABLE_RECORD` | 524 |
+| | `DUPLICATE_EVENT_ID` | 4 |
+| `network_flows.csv` | `ORPHAN_EVENT` | 84 |
+| `agents.csv` | `DUPLICATE_EVENT_ID` | 1 |
+| `tools.csv` | `DUPLICATE_EVENT_ID` | 1 |
+
+Reasons with no rows yet: `MISSING_REQUIRED_FIELD` (the only defect it caught, a missing status, is now derived, A13), `INVALID_NUMERIC_RANGE` (impossible numbers are repaired as flipped signs, A17/A18, or nulled and flagged, A19, instead; see the reject-vs-repair rule), `SCHEMA_VIOLATION` (the checks run, nothing in the batch files fails them), `LATE_BEYOND_WATERMARK` (a streaming rule, applied in M2).
 
 ## Still open (to decide in phases 4 and 5)
 
@@ -149,3 +166,9 @@ Rejects by reason (activity): `DUPLICATE_EVENT_ID` 7,427 · `UNKNOWN_AGENT_ID` 1
 | 2026-10-14 | Profiling made generic (no hard-coded ids); notebook findings now use the same IDs as this file |
 | 2026-10-14 | Added A27 (injection-indicator enum check); corrected A1 redelivery delay (1 s to 10 min, not 55 min) |
 | 2026-10-15 | Stated explicitly that applying `ORPHAN_EVENT` to flows and audit lines is our extension of the spec |
+| 2026-10-16 | Phase 3 results: rejects broken down by source and reason (incl. the 524 `UNPARSEABLE_RECORD` audit lines); unused reasons explained |
+| 2026-10-16 | A13: missing status derived (error_class for tool calls, `ok` for turns) instead of rejected, 730 rows kept; A12: 17 `succeeded` rows with an `error_class` flagged `STATUS_ERROR_CLASS_CONFLICT` |
+| 2026-10-16 | A12 revised: status of `succeeded` rows taken from `error_class` (evidence in profiling 2.6), not mapped to `success` |
+| 2026-10-16 | A17, A18: negative `latency_ms` / `input_tokens` repaired as flipped signs (absolute value + flag) instead of nulled |
+| 2026-10-16 | Declared what "required" means (from the spec's FILLED ON column); `sandbox_instance_id` added to the required list (no row affected) |
+| 2026-10-16 | Counts re-checked against the current run: A6 accepted late rows 13,906 (was 13,893) and the share of late rows that are duplicates (34%, not "most"); A4/A5, A19, A20, R11 now give raw and unique counts; count convention stated at the top |
