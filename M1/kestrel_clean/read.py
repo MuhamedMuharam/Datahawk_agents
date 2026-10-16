@@ -221,7 +221,7 @@ def row_counts(bronze: dict[str, pd.DataFrame]) -> pd.DataFrame:
     ).set_index("frame")
 
 
-# --- Profiling (Lab 3) -----------------------------------------------------------------------
+# --- Profiling ------------------------------------------------------------------------------
 
 def profile(frame: pd.DataFrame) -> pd.DataFrame:
     """One row per column: dtype, Python types inside, nulls, distinct values, range, top values."""

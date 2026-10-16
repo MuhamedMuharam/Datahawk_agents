@@ -619,7 +619,7 @@ def build_canonical(silver: dict[str, pd.DataFrame]) -> pd.DataFrame:
 
 
 def canonical_checks(df: pd.DataFrame) -> pd.Series:
-    """Lab 3 section 9 style: every entry must be True."""
+    """Promises the canonical table makes. Every entry must be True."""
     utc = "datetime64[ns, UTC]"
     activity_rows = df["activity_type"].isin(["lifecycle", "prompt_turn", "tool_call"])
     not_turn = df["activity_type"] != "prompt_turn"
