@@ -217,6 +217,11 @@ def clean_agents(bronze: pd.DataFrame, tenants: pd.DataFrame, policies: pd.DataF
     a["release_version"] = a["release_version"].str.replace(r"^[vV](?=\d)", "", regex=True)
     log.add("agents", "release_version: leading 'v' removed", add_flag(a, prefixed, "VERSION_PREFIX_V"))
 
+    # Which row wins a key collision: sort so the row already written without a prefix comes
+    # first inside each (agent_id, release_version) (False sorts before True), then by file line.
+    #   duplicated(cols, keep=False)   -> True on EVERY row whose key repeats (all rows in the collision)
+    #   duplicated(cols, keep="first") -> True on every copy EXCEPT the first one (the losers)
+    # So the winner is collision & ~loser. In this pack: ag_007 2.3.1 (line 14) wins, v2.3.1 (line 23) loses.
     a["_prefixed"] = prefixed
     a = a.sort_values(["agent_id", "release_version", "_prefixed", "source_line"])
     collision = a.duplicated(["agent_id", "release_version"], keep=False)
@@ -429,7 +434,7 @@ def clean_activity(bronze: pd.DataFrame, tenants: pd.DataFrame, agents: pd.DataF
     a.loc[respelled, "status"] = a.loc[respelled, "error_class"].fillna("<none>").map(error_class_status)
     log.add(src, "status 'succeeded' -> taken from error_class", add_flag(a, respelled, "STATUS_SPELLING"))
     log.add(src, "  of which carry an error_class (not a success, flagged)",
-            add_flag(a, respelled & a["error_class"].notna(), "STATUS_ERROR_CLASS_CONFLICT"))
+            add_flag(a, respelled & a["error_class"].notna(), "STATUS_CHANGED_BY_ERROR_CLASS"))
 
     before = a["injection_indicators"].copy()
     a["injection_indicators"] = _normalise_indicators(a["injection_indicators"])

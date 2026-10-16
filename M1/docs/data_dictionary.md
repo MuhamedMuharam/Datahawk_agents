@@ -1,6 +1,6 @@
 # M1 data dictionary
 
-What every output table contains, and the policies behind the values: **timezone, null, deduplication, entity resolution and correlation** (plus the rejection rules they feed). The problem-by-problem log, with counts and evidence, is [`../decisions.md`](../decisions.md) (problem IDs such as A13 or S3 refer to it). The code is `kestrel_clean/clean.py` unless stated.
+What every output table contains, and the policies behind the values: **timezone, null, deduplication, entity resolution and correlation** (plus the rejection rules they feed). The problem-by-problem log, with counts and evidence, is [`decisions.md`](decisions.md) (problem IDs such as A13 or S3 refer to it). The code is `kestrel_clean/clean.py` unless stated.
 
 Counts are from the current pipeline run. "Raw" means rows of the source file (duplicate copies included), "unique" means after deduplication on the natural key, "accepted" means rows that reached the silver table.
 
@@ -134,7 +134,7 @@ At 60 s, 67 alerts whose address triple does appear in the flows still find no f
 | `VERSION_PREFIX_V` | activity, agents | `release_version` had a prefix, removed | 2,320 |
 | `TOOL_ALIAS` | activity | `tool_id` was an old tool name, mapped to the tool id | 974 |
 | `STATUS_SPELLING` | activity | status was `succeeded`, replaced by the status `error_class` implies | 160 |
-| `STATUS_ERROR_CLASS_CONFLICT` | activity | one of those rows carried an `error_class` (so it was not a success) | 17 |
+| `STATUS_CHANGED_BY_ERROR_CLASS` | activity | one of those rows carried an `error_class`, so its status became `denied`, `timeout` or `failure`, not `success` | 17 |
 | `STATUS_DERIVED` | activity | status was missing, derived | 730 |
 | `INPUT_TOKENS_SIGN_FLIPPED` | activity | negative `input_tokens`, absolute value taken | 819 |
 | `LATENCY_SIGN_FLIPPED` | activity | negative `latency_ms`, absolute value taken | 409 |
@@ -239,5 +239,5 @@ The required output shape (Dataset Description §5), built by `integrate.build_c
 | `target_resource` | Host, table, path or tool touched |
 | `policy_version_applied`, `is_policy_violation` | Policy version whose `[effective_from, effective_to)` holds `event_time_utc`; violation evaluated for tool calls (tool not allowed) and flows (deny-all, denied port, or no allowlist match with wildcard matching); null where the agent has no policy |
 | `risk_indicators` | Union of injection indicators, denials and violations |
-| `tokens_in`, `tokens_out`, `cost_usd` | Prompt turns only; cost at the price effective at turn time; null when a count or the price is null (2.2) |
+| `tokens_in`, `tokens_out`, `cost_usd` | Prompt turns only; cost at the price effective at turn time; null when a count or the price is null (2.2). |
 | `quality_flags` | Carried from silver, plus flags added during integration |

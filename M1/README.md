@@ -23,7 +23,7 @@ kestrel-telemetry-pack-v1/  ──►  read.py  ──►  clean.py  ──►  
 
 1. **`notebooks/01_profile.ipynb`**: every problem in the data, found and counted before anything is fixed. Ends with a findings table.
 2. **`notebooks/02_pipeline_walkthrough.ipynb`**: the pipeline step by step. Each section calls one function of the module and shows before/after counts. This is the notebook to open to understand everything.
-3. **`decisions.md`**: every problem, how it was detected, its count, and the cleaning decision taken (with the function that implements it).
+3. **`docs/decisions.md`**: every problem, how it was detected, its count, and the cleaning decision taken (with the function that implements it).
 4. **`kestrel_clean/`**: the logic itself. Both notebooks and `docker compose up` call the same functions.
 
 ## Layout
@@ -34,7 +34,6 @@ M1/
   Dockerfile                pinned python:3.12 image for the pipeline
   .env.example              template for .env: ports, credentials, data and output folders
   requirements.txt          pipeline dependencies, pinned
-  decisions.md              log of every data problem and the cleaning decision taken
   kestrel_clean/
     config.py               paths (from env vars), constants, closed enums
     read.py                 phase 1-2: loaders, Parquet schema check, syslog regex, profile()
@@ -47,7 +46,7 @@ M1/
     01_profile.ipynb
     02_pipeline_walkthrough.ipynb
   output/                   written by the pipeline (silver/ is git-ignored)
-  docs/                     data dictionary, data-quality findings, metrics (phase 6)
+  docs/                     decisions.md (data-quality findings), data_dictionary.md, metrics.md
 ```
 
 ## Before anything: the data
@@ -127,4 +126,4 @@ Current numbers: 937,752 activity rows become 927,053 accepted plus 10,699 rejec
 
 ## Cleaning decisions
 
-Every data problem, how it was detected, its count and the decision taken (with the function that implements it) is logged in [`decisions.md`](decisions.md).
+Every data problem, how it was detected, its count and the decision taken (with the function that implements it) is logged in [`docs/decisions.md`](docs/decisions.md).
