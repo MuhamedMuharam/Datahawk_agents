@@ -25,6 +25,7 @@ Thumbs.db
 
 # Local docs (not committed)
 /docs/
+/M1/docs/
 
 # M1 intermediate outputs (reproducible by the pipeline; final canonical + rejects tables are committed)
 M1/output/silver/
