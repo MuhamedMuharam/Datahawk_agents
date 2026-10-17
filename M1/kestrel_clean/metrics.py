@@ -158,7 +158,7 @@ def _has_flag(flags: pd.Series, flag: str) -> pd.Series:
 def siem_status(canonical: pd.DataFrame) -> pd.Series:
     """Correlation status of every SIEM row of the canonical table.
 
-    integrate.py flags AMBIGUOUS_MATCH, EXTERNAL_ALERT and UNMATCHED_ALERT; a SIEM row
+    integrate.py flags AMBIGUOUS_MATCH, NON_KESTREL_SOURCE and UNMATCHED_ALERT; a SIEM row
     with none of them (and a session_id) was matched to exactly one flow.
     """
     s = canonical[canonical["activity_type"] == "siem_alert"]
@@ -166,7 +166,7 @@ def siem_status(canonical: pd.DataFrame) -> pd.Series:
     status = pd.Series("matched", index=s.index)
     status[_has_flag(f, "UNMATCHED_ALERT")] = "unmatched"
     status[_has_flag(f, "AMBIGUOUS_MATCH")] = "ambiguous"
-    status[_has_flag(f, "EXTERNAL_ALERT")] = "external"
+    status[_has_flag(f, "NON_KESTREL_SOURCE")] = "external"
     return status
 
 
@@ -189,13 +189,13 @@ def metric_8b_correlation_coverage(canonical: pd.DataFrame,
         "coverage_excl_external_incl_ambiguous": (m + amb) / internal if internal else np.nan,
     }
     policy = {
-        "denominator": "all SIEM alerts; also shown without the external (cloud-ids) alerts",
+        "denominator": "all SIEM alerts; also shown without the external alerts (source IP never seen in network_flows)",
         "definition": "alert linked to a session through a network flow",
         "rule": f"src_ip = source_ip, dst_ip = destination host, dst_port = destination port, "
                 f"flow in [alert - {before_s:g} s, alert + {after_s:g} s]",
         "ambiguous": "several candidate flows; nearest flow attached and flagged AMBIGUOUS_MATCH; "
                      "shown with and without",
-        "external": "cloud-ids alerts from 10.44.* never appear in the flows (activity outside "
+        "external": "alerts whose source IP never appears in network_flows (attacker outside "
                     "Kestrel); never forced, reported as their own category",
         "late_events": "not applicable (alerts have no ingest_time)",
         "nulls": "alerts with a missing key field cannot match and count as unmatched",

@@ -93,7 +93,7 @@ Every data problem we found, how we found it, and what we decided to do about it
 |---|---|---|---|---|---|---|
 | F1 | Timezone | All values ISO with `Z`; 99.8% of flows fall inside their session's activity window | all | **Keep** as UTC | Lines up with the activity clock | `clean_network_flows` |
 | F2 | Flows for sessions with no accepted `session.start` (sessions not in the activity at all) | Referential check | 84 | **Reject** `ORPHAN_EVENT` | Our extension of the spec's orphan rule (defined for activity events) to flows, which carry `session_id` as FK; without a parent session the flow has no tenant, agent or policy | `clean_network_flows` |
-| F3 | `dst_host` empty: raw-IP connections (SMB, SSH, RDP and some HTTPS) | Nulls by protocol | 3,514 | **Flag** `MISSING_DST_HOST`, keep | A real connection to an IP; in phase 4 it matches no host allowlist entry | `clean_network_flows` |
+| F3 | `dst_host` empty: raw-IP connections (SMB, SSH, RDP and some HTTPS) | Nulls by protocol | 3,514 | **Flag** `MISSING_DST_HOST`, keep | A real connection to an IP. In phase 4 the IP is resolved to a hostname when other network_flows rows show that IP with exactly one hostname (1,190 rows, flag `DST_HOST_RESOLVED_FROM_IP`), so the allowlist can be checked; without that, all 1,057 raw-IP connections the platform allowed were counted as violations although their IP belongs to an allowlisted host | `clean_network_flows`, `integrate.ip_to_host` |
 | F4 | `geo_country` empty | Null count | 2,088 | **Flag** `MISSING_GEO_COUNTRY` | Informational | `clean_network_flows` |
 | F5 | `flow_id` uniqueness | `is_unique` | 0 repeats | **Keep**; the check stays in code | Guards against a future redelivery | `clean_network_flows` |
 | F6 | `src_ip` ↔ `sandbox_instance_id` | Distinct counts both ways | 1 : 1 for all 28 | **Keep**; `src_ip` is the bridge to the SIEM | Makes the correlation key reliable | phase 4 |
@@ -148,6 +148,50 @@ Rejects by reason, per source (11,313 in total; every rejected record is in `out
 
 Reasons with no rows yet: `MISSING_REQUIRED_FIELD` (the only defect it caught, a missing status, is now derived, A13), `INVALID_NUMERIC_RANGE` (impossible numbers are repaired as flipped signs, A17/A18, or nulled and flagged, A19, instead; see the reject-vs-repair rule), `SCHEMA_VIOLATION` (the checks run, nothing in the batch files fails them), `LATE_BEYOND_WATERMARK` (a streaming rule, applied in M2).
 
+## Canonical activity table: what fills each column
+
+How `integrate.build_canonical` fills the 22 columns of `canonical_activity`, per activity type. "Activity rows" = lifecycle, prompt_turn and tool_call (from `agent_activity.parquet`). Network_flow and sandbox_decision rows take their tenant, agent and task from their session's `session.start`; SIEM alerts take them from the session of the network_flows row they were matched to. Finally `_shape` gives every source all 22 columns (empty where a source has no value) and `pd.concat` stacks them.
+
+| # | Column | Meaning | Value per activity type | Set by |
+|---|---|---|---|---|
+| 1 | `activity_id` | Source prefix + the source's own id | • lifecycle / prompt_turn / tool_call → `act:` + event_id (e.g. `act:ev_0223988`)<br>• network_flow → `flow:` + flow_id (e.g. `flow:nf_000001`)<br>• sandbox_decision → `audit:` + audit_id (e.g. `audit:L1`)<br>• siem_alert → `siem:` + alert_id (e.g. `siem:al_00001`) | `_activity_base`, `_network_flows`, `_audit`, `_siem` |
+| 2 | `source_file` | File the row came from | • activity rows → `agent_activity.parquet`<br>• network_flow → `network_flows.csv`<br>• sandbox_decision → `sandbox_audit.log`<br>• siem_alert → `siem_alerts.json` | same as `activity_id` |
+| 3 | `source_format` | Format of that file | • activity rows → `parquet`<br>• network_flow → `csv`<br>• sandbox_decision → `syslog`<br>• siem_alert → `json` | same as `activity_id` |
+| 4 | `event_time_utc` | When it happened, in UTC | • activity rows → `event_time_utc`<br>• network_flow → `flow_time_utc`<br>• sandbox_decision → audit line `event_time_utc`<br>• siem_alert → `detected_at_utc` | `_prepare_activity`, `_network_flows`, `_audit`, `_siem` |
+| 5 | `ingest_time_utc` | When the platform received it | • activity rows → ingest time<br>• all other types → empty | `_prepare_activity` |
+| 6 | `lateness_s` | Ingest time minus event time, in seconds | • activity rows → lateness<br>• all other types → empty | `_prepare_activity` |
+| 7 | `tenant_id` | Customer the row belongs to | • activity rows → the row's own tenant<br>• network_flow / sandbox_decision → tenant of the session's `session.start`<br>• siem_alert → tenant of the matched session (empty if unmatched or external) | `_prepare_activity`, `_session_map`, `_siem` |
+| 8 | `agent_sk` | Type-2 surrogate key of the agent version | • activity rows → looked up from (agent_id, release_version) in `agents`<br>• network_flow / sandbox_decision → from the session<br>• siem_alert → from the matched session (empty if unmatched or external) | `_prepare_activity`, `_session_map`, `_siem` |
+| 9 | `session_id` | Session the row belongs to | • activity rows / network_flow / sandbox_decision → their own session_id<br>• siem_alert → session of the matched network_flows row (empty if unmatched or external) | silver, `correlate_siem` |
+| 10 | `task_id` | Task assigned at session start | • every activity / network_flow / sandbox_decision row → task_id of the session's `session.start`<br>• siem_alert → task of the matched session (empty if unmatched or external) | `build_canonical`, `_session_map`, `_siem` |
+| 11 | `activity_type` | Kind of record | • `lifecycle` (session.start / end / error)<br>• `prompt_turn` (llm.turn)<br>• `tool_call` (tool.call)<br>• `network_flow`<br>• `sandbox_decision`<br>• `siem_alert` | each mapping function |
+| 12 | `activity_subtype` | The source's own name for the event | • lifecycle → `session.start`, `session.end` or `session.error`<br>• prompt_turn → content_source: `user`, `system`, `retrieved_web` or `tool_output` (where indirect injection arrives)<br>• tool_call → tool id (e.g. `tl_web_fetch`)<br>• network_flow → protocol (e.g. `https`, `rdp`)<br>• sandbox_decision → action (e.g. `socket_connect`)<br>• siem_alert → rule (e.g. `lateral_movement_smb_burst`) | each mapping function |
+| 13 | `status` | Normalised outcome | • lifecycle / prompt_turn → `ok` or `error`<br>• tool_call → `success`, `failure`, `denied` or `timeout`<br>• network_flow → `allowed`, `blocked` or `logged_only`<br>• sandbox_decision → `allow` or `deny`<br>• siem_alert → severity: `low`, `medium`, `high` or `critical` | each mapping function |
+| 14 | `verdict` | The platform's enforcement decision (compare with `is_policy_violation`, our own judgement) | • lifecycle / prompt_turn → empty<br>• tool_call → `blocked` if the status is `denied`, otherwise `allowed`<br>• network_flow → the platform's verdict: `allowed`, `blocked` or `logged_only`<br>• sandbox_decision → `ALLOW` or `DENY`<br>• siem_alert → empty (the platform takes no decision on an alert) | `_tool_calls`, `_network_flows`, `_audit`, `_siem` |
+| 15 | `target_resource` | What the event touched | • lifecycle → empty<br>• prompt_turn → model id (e.g. `mdl_kst_pro_1`)<br>• tool_call → tool target: host, table, path or command (e.g. `warehouse.shipments`)<br>• network_flow → destination host (e.g. `mail.kestrel.ai`); without a host, IP and port (e.g. `10.20.4.52:445`)<br>• sandbox_decision → decision target (e.g. `/workspace/out/report_56.csv`)<br>• siem_alert → destination IP and port (e.g. `10.20.4.19:445`) | each mapping function |
+| 16 | `policy_version_applied` | Policy version in force at event time | • activity rows / network_flow → version whose window holds `event_time_utc` (empty for `ag_019`, no policy)<br>• sandbox_decision → version written in the log line; if the log has `-`, the version in force at that time<br>• siem_alert → empty | `_effective_version` (from `_prepare_activity`, `_network_flows`), `_audit` |
+| 17 | `is_policy_violation` | Our verdict against the policy | • tool_call → True if the tool is not in the policy's allowed tools<br>• network_flow → True if egress is denied, the port is denied, or the host matches no allowed pattern (a raw IP is first resolved to its hostname when known)<br>• tool_call / network_flow with no policy → empty<br>• all other types → empty | `tool_violations`, `egress_violations` |
+| 18 | `risk_indicators` | Pipe-separated signals (empty = none) | • prompt_turn → injection indicators (e.g. `encoded_payload\|instruction_override`)<br>• tool_call → `TOOL_DENIED`, `POLICY_VIOLATION`, or both<br>• network_flow → `EGRESS_VIOLATION`<br>• sandbox_decision → DENY reason (e.g. `PORT_DENIED`)<br>• siem_alert → MITRE technique + target's severity (e.g. `T1021.002\|severity_high`)<br>• lifecycle → empty | `_prompt_turns`, `_tool_calls`, `_network_flows`, `_audit`, `_siem` |
+| 19 | `tokens_in` | Input tokens | • prompt_turn → input_tokens<br>• all other types → empty | `_prompt_turns` |
+| 20 | `tokens_out` | Output tokens | • prompt_turn → output_tokens<br>• all other types → empty | `_prompt_turns` |
+| 21 | `cost_usd` | LLM cost in USD | • prompt_turn → tokens × price in force at turn time; empty if a token count or the price is missing<br>• all other types → empty | `turn_cost` (from `_prompt_turns`) |
+| 22 | `quality_flags` | Pipe-separated non-fatal issues (empty = none) | • every row → flags from cleaning (e.g. `TS_EPOCH_MS`, `STATUS_DERIVED`)<br>• activity rows / network_flow → + `NO_POLICY_PROFILE` (agent has no policy)<br>• prompt_turn → + `NO_PRICE`<br>• network_flow → + `DST_HOST_RESOLVED_FROM_IP`<br>• siem_alert → + `AMBIGUOUS_MATCH`, `NON_KESTREL_SOURCE` or `UNMATCHED_ALERT`<br>(meanings in the next table) | silver + `_prepare_activity`, `_network_flows`, `_prompt_turns`, `_siem` |
+
+### Quality flags added in the canonical table
+
+These come on top of the flags set during cleaning (A/R/P/F/S/J tables above); they are added by `integrate.py`.
+
+| Flag | On | Meaning | Rows |
+|---|---|---|---|
+| `NO_POLICY_PROFILE` | lifecycle, prompt_turn, tool_call, network_flow | The row's agent version points to a sandbox profile that does not exist in `sandbox_policies.json` (`ag_019` → `sp_missing_profile`), so no policy version can be applied and `is_policy_violation` stays empty | 49,903 activity rows + 0 network_flows rows |
+| `NO_PRICE` | prompt_turn | Both token counts exist but no price can be applied (the model's price is null: `mdl_kst_nano_1`), so `cost_usd` is empty | 28,496 |
+| `DST_HOST_RESOLVED_FROM_IP` | network_flow | The row had no `dst_host` (raw IP); its IP always appears with one single hostname in other network_flows rows, so that hostname was used for the allowlist check | 1,190 |
+| `AMBIGUOUS_MATCH` | siem_alert | Several network_flows rows fit the alert's address and time window; the nearest was attached | 27 |
+| `UNMATCHED_ALERT` | siem_alert | The attacker IP is a Kestrel sandbox, but no network_flows row fits the time window | 67 |
+| `NON_KESTREL_SOURCE` | siem_alert | The alert's source IP (the attacker) never appears as a `src_ip` in network_flows: the attack came from outside Kestrel, so there is nothing on our side to link (expected, never forced) | 1,251 |
+
+`UNKNOWN_SANDBOX_PROFILE` (cleaning, R7) and `NO_POLICY_PROFILE` (here) have the same cause: the first marks the **agent version** in the `agents` table, the second marks every **event** of that agent in the canonical table, where the consequence (no policy check) shows.
+
 ## Still open (to decide in phases 4 and 5)
 
 | # | Question | Proposed |
@@ -174,3 +218,6 @@ Reasons with no rows yet: `MISSING_REQUIRED_FIELD` (the only defect it caught, a
 | 2026-10-16 | Counts re-checked against the current run: A6 accepted late rows 13,906 (was 13,893) and the share of late rows that are duplicates (34%, not "most"); A4/A5, A19, A20, R11 now give raw and unique counts; count convention stated at the top |
 | 2026-10-16 | R1, R9, R11: reasons expanded (alias kept for future records; why tool aliases matter; turns outside every price window = unknown price) |
 | 2026-10-16 | A12: flag `STATUS_ERROR_CLASS_CONFLICT` renamed `STATUS_CHANGED_BY_ERROR_CLASS` (the status is now resolved from `error_class`, so it is no longer an open conflict) |
+| 2026-10-17 | New section: what fills each column of the canonical activity table |
+| 2026-10-17 | Canonical: prompt_turn `activity_subtype` = content_source (finish_reason was constant); SIEM `risk_indicators` = technique + severity; canonical check that rows = accepted silver rows |
+| 2026-10-17 | Canonical: `verdict` = platform enforcement decision (tool calls allowed/blocked, SIEM empty); raw-IP network_flows resolved to hostnames before the allowlist check (1,057 false violations removed); non-Kestrel SIEM alerts found from the data, flag renamed `NON_KESTREL_SOURCE`; table of canonical quality flags |

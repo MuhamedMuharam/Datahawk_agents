@@ -8,13 +8,14 @@ Decisions implemented here (write them into docs/data_dictionary.md):
   * Policy version: the version whose [effective_from, effective_to) holds event_time_utc.
     Overlaps were already resolved in clean_policies. Audit rows keep the log's own
     policy_version and fall back to the window join only where the log has none.
-  * is_policy_violation is only evaluated for tool calls and network flows. It is <NA> on
+  * is_policy_violation is only evaluated for tool calls and network_flows rows. It is <NA> on
     every other row, and <NA> where the agent has no policy (NO_POLICY_PROFILE).
   * cost_usd only on prompt turns, null when a token count or a price is null (NO_PRICE).
-  * ingest_time_utc / lateness_s exist only for activity rows; null for flows, audit, SIEM.
-  * SIEM correlation: flow within [alert - SIEM_BEFORE_S, alert + SIEM_AFTER_S] on
-    (src_ip, dst_ip, dst_port); exactly one flow = matched, several = ambiguous (nearest
-    attached, all candidates kept), none = unmatched; cloud-ids alerts are their own category.
+  * ingest_time_utc / lateness_s exist only for activity rows; null for network_flows, audit, SIEM.
+  * SIEM correlation: network_flows row within [alert - SIEM_BEFORE_S, alert + SIEM_AFTER_S] on
+    (src_ip, dst_ip, dst_port); exactly one row = matched, several = ambiguous (nearest
+    attached, all candidates kept), none = unmatched; alerts whose source IP never appears in
+    network_flows are their own category (NON_KESTREL_SOURCE).
 """
 
 from __future__ import annotations
@@ -72,7 +73,6 @@ _INT_COLS = ["agent_sk", "policy_version_applied", "tokens_in", "tokens_out"]
 _FLOAT_COLS = ["lateness_s", "cost_usd"]
 _BOOL_COLS = ["is_policy_violation"]
 _PIPE_COLS = ["risk_indicators", "quality_flags"]
-_POLICY_KEYS = ("sandbox_profile_id", "policy_version", "source_file", "source_line")
 
 
 # --------------------------------------------------------------------------- helpers
@@ -84,27 +84,10 @@ def _ns(s: pd.Series) -> pd.Series:
 
 
 def _col(df: pd.DataFrame, name: str, default=pd.NA) -> pd.Series:
+    """Column `name` if the frame has it, else a column filled with `default` (same index)."""
     if name in df.columns:
         return df[name]
     return pd.Series(default, index=df.index, dtype="object")
-
-
-def _first_col(df: pd.DataFrame, candidates: list[str], what: str) -> str:
-    for c in candidates:
-        if c in df.columns:
-            return c
-    raise KeyError(f"no column for {what}: tried {candidates}, have {list(df.columns)}")
-
-
-def _value_col(df: pd.DataFrame, preferred: tuple[str, ...] = ()) -> str:
-    """The single payload column of a flattened policy child table (profile, version, <value>)."""
-    for c in preferred:
-        if c in df.columns:
-            return c
-    rest = [c for c in df.columns if c not in _POLICY_KEYS]
-    if len(rest) != 1:
-        raise KeyError(f"cannot tell the value column of {list(df.columns)}")
-    return rest[0]
 
 
 def _add_flag(flags: pd.Series, mask, flag: str) -> pd.Series:
@@ -138,7 +121,10 @@ def _union(*parts: pd.Series) -> pd.Series:
 
 
 def _shape(df: pd.DataFrame) -> pd.DataFrame:
-    """Force exactly CANONICAL_COLUMNS with a fixed dtype per column, so frames concat cleanly."""
+    """Force exactly CANONICAL_COLUMNS with a fixed dtype per column, so frames concat cleanly.
+
+    Columns a source does not have are created empty (NaT, <NA>, NaN or "" depending on type).
+    """
     n = len(df)
     out = {}
     for c in CANONICAL_COLUMNS:
@@ -165,6 +151,9 @@ def _shape(df: pd.DataFrame) -> pd.DataFrame:
 def _effective_version(profile: pd.Series, when: pd.Series, policies: pd.DataFrame) -> pd.Series:
     """policy_version whose [effective_from, effective_to) contains `when`, per sandbox profile.
 
+    How: merge_asof takes, for each row, the latest policy version of the same profile that
+    started at or before `when`; the row keeps it only if `when` is also before that
+    version's effective_to (or the version is still open).
     Returns a nullable Int64 Series aligned with `profile.index` (<NA> = no profile or no window).
     """
     n = len(profile)
@@ -191,22 +180,6 @@ def _effective_version(profile: pd.Series, when: pd.Series, policies: pd.DataFra
     version = np.full(n, np.nan)
     version[m["_row"].to_numpy()] = m["policy_version"].where(ok).to_numpy(dtype=float)
     return pd.Series(version, index=profile.index).astype("Int64")
-
-
-def effective_policy(activity: pd.DataFrame, agents: pd.DataFrame, policies: pd.DataFrame) -> pd.Series:
-    """policy_version_applied for each activity row, aligned with activity.index."""
-    if "sandbox_profile_id" in activity.columns:
-        profile = activity["sandbox_profile_id"]
-    else:
-        tmp = activity[["agent_id", "release_version"]].merge(
-            agents[["agent_id", "release_version", "sandbox_profile_id"]].drop_duplicates(
-                ["agent_id", "release_version"]
-            ),
-            on=["agent_id", "release_version"],
-            how="left",
-        )
-        profile = pd.Series(tmp["sandbox_profile_id"].to_numpy(dtype=object), index=activity.index)
-    return _effective_version(profile, activity["event_time_utc"], policies)
 
 
 def tool_violations(activity: pd.DataFrame, policy_tools: pd.DataFrame) -> pd.Series:
@@ -237,26 +210,28 @@ def tool_violations(activity: pd.DataFrame, policy_tools: pd.DataFrame) -> pd.Se
 
 
 def egress_violations(
-    flows: pd.DataFrame,
+    network_flows: pd.DataFrame,
     policies: pd.DataFrame,
     policy_egress: pd.DataFrame,
     policy_ports: pd.DataFrame,
 ) -> pd.Series:
-    """True where a flow breaks the effective egress policy.
+    """True where a network_flows row breaks the effective egress policy.
 
-    Violation = version denies all egress, or dst_port is denied, or dst_host matches no
-    allowlist entry (fnmatch, so '*.public-data.example' works; a raw IP with no dst_host
-    matches nothing). Needs sandbox_profile_id and policy_version_applied on `flows`.
+    Checked in this order: the version denies all egress (no network block) -> violation;
+    dst_port is in the denied ports -> violation; no hostname, even after resolving the
+    raw IP with ip_to_host -> violation; otherwise the hostname must match an allowlist
+    pattern (fnmatch, so '*.public-data.example' works). Needs sandbox_profile_id and policy_version_applied on `network_flows`.
     <NA> where there is no effective policy.
     """
-    out = pd.Series(pd.NA, index=flows.index, dtype="boolean")
+    out = pd.Series(pd.NA, index=network_flows.index, dtype="boolean")
+
+    # Look-up tables keyed by (sandbox_profile_id, policy_version).
 
     mode = {
         (p, int(v)): e
         for p, v, e in zip(policies["sandbox_profile_id"], policies["policy_version"], policies["egress_mode"])
     }
-    ecol = _value_col(policy_egress, ("egress_host", "host", "pattern", "host_pattern"))
-    pcol = _value_col(policy_ports, ("denied_port", "port"))
+    ecol, pcol = "egress_pattern", "denied_port"
     patterns: dict[tuple, list[str]] = {}
     for p, v, h in zip(policy_egress["sandbox_profile_id"], policy_egress["policy_version"], policy_egress[ecol]):
         patterns.setdefault((p, int(v)), []).append(str(h).lower())
@@ -264,14 +239,17 @@ def egress_violations(
     for p, v, port in zip(policy_ports["sandbox_profile_id"], policy_ports["policy_version"], policy_ports[pcol]):
         denied.setdefault((p, int(v)), set()).add(int(port))
 
-    m = flows["policy_version_applied"].notna()
+    m = network_flows["policy_version_applied"].notna()
     if not m.any():
         return out
-    sub = flows.loc[m]
+    sub = network_flows.loc[m]
     ports = pd.to_numeric(sub["dst_port"], errors="coerce")
+    # A row without dst_host (connection to a raw IP) is checked with the hostname that other
+    # network_flows rows show for the same dst_ip; it stays without a host if none is known.
+    hosts = sub["dst_host"].fillna(sub["dst_ip"].map(ip_to_host(network_flows)))
     result = []
     for prof, ver, host, port in zip(
-        sub["sandbox_profile_id"], sub["policy_version_applied"], sub["dst_host"], ports
+        sub["sandbox_profile_id"], sub["policy_version_applied"], hosts, ports
     ):
         key = (prof, int(ver))
         if mode.get(key) == "deny_all":
@@ -285,6 +263,17 @@ def egress_violations(
             result.append(not any(fnmatch.fnmatchcase(h, pat) for pat in patterns.get(key, ())))
     out.loc[m] = result
     return out
+
+
+def ip_to_host(network_flows: pd.DataFrame) -> pd.Series:
+    """dst_ip -> dst_host, learned from the network_flows rows that have both.
+
+    Only IPs that always appear with the same single hostname are kept, so a raw-IP row
+    is resolved only when the answer is unambiguous.
+    """
+    known = network_flows.dropna(subset=["dst_ip", "dst_host"])
+    hosts = known.groupby("dst_ip")["dst_host"].unique()
+    return hosts[hosts.str.len() == 1].str[0]
 
 
 # --------------------------------------------------------------------------- cost
@@ -318,6 +307,8 @@ def turn_cost(turns: pd.DataFrame, pricing: pd.DataFrame) -> pd.Series:
         pr[c] = pd.to_numeric(pr[c], errors="coerce").astype("float64")
     pr = pr.sort_values("effective_from")
 
+    # Latest price row of the same model that started at or before the turn; kept only if the
+    # turn is also before that row's effective_to (or the row is still open).
     m = pd.merge_asof(left, pr, left_on="t", right_on="effective_from", by="model_id", direction="backward")
     ok = m["effective_to"].isna() | (m["t"] < m["effective_to"])
     cost = (
@@ -334,16 +325,21 @@ def turn_cost(turns: pd.DataFrame, pricing: pd.DataFrame) -> pd.Series:
 
 def correlate_siem(
     alerts: pd.DataFrame,
-    flows: pd.DataFrame,
+    network_flows: pd.DataFrame,
     before_s: float = SIEM_BEFORE_S,
     after_s: float = SIEM_AFTER_S,
 ) -> pd.DataFrame:
-    """Match each alert to flows on (src_ip, dst_ip, dst_port) with the flow in
-    [alert - before_s, alert + after_s].
+    """Match each alert to network_flows rows on (src_ip, dst_ip, dst_port) whose flow_time_utc
+    is in [alert - before_s, alert + after_s].
 
-    Returns `alerts` plus: match_status (matched | ambiguous | unmatched | cloud_ids),
-    n_candidates, matched_flow_id (nearest flow), matched_session_id, delta_s (alert - flow),
-    candidate_flow_ids (pipe-separated, all candidates). `flows` should be the accepted flows.
+    Steps: mark alerts whose source IP never appears in network_flows (non-Kestrel source); join the other alerts to network_flows on the address triple;
+    keep the pairs inside the time window; per alert, count the candidates (1 = matched,
+    >1 = ambiguous, 0 = unmatched) and attach the nearest one.
+
+    Returns `alerts` plus: match_status (matched | ambiguous | unmatched | non_kestrel_source),
+    n_candidates, matched_flow_id (nearest network_flows row), matched_session_id,
+    delta_s (alert - flow time), candidate_flow_ids (pipe-separated, all candidates).
+    `network_flows` should be the accepted (silver) network_flows.
     cloud-ids alerts (source 10.44.* or source_system == cloud-ids) come from outside Kestrel
     and are never matched.
     """
@@ -355,13 +351,12 @@ def correlate_siem(
     res["delta_s"] = np.nan
     res["candidate_flow_ids"] = ""
 
-    external = res["source_ip"].astype("object").map(lambda v: isinstance(v, str) and v.startswith("10.44."))
-    if "source_system" in res.columns:
-        external = external | res["source_system"].eq("cloud-ids")
-    res.loc[external, "match_status"] = "cloud_ids"
+    # Non-Kestrel source: the attacker IP never appears as a src_ip in network_flows, so the
+    # attack did not come from a Kestrel sandbox and there is nothing on our side to match.
+    external = ~res["source_ip"].isin(set(network_flows["src_ip"].dropna()))
+    res.loc[external, "match_status"] = "non_kestrel_source"
 
-    host_col = _first_col(res, ["destination_host", "destination_ip", "dest_host", "dst_host", "dst_ip"], "alert destination")
-    port_col = _first_col(res, ["destination_port", "dest_port", "dst_port"], "alert port")
+    host_col, port_col = "destination_host", "destination_port"
 
     a = pd.DataFrame(
         {
@@ -375,15 +370,16 @@ def correlate_siem(
     a = a[~external.to_numpy()].dropna(subset=["src_ip", "dst_ip", "dst_port", "alert_t"])
     f = pd.DataFrame(
         {
-            "flow_id": flows["flow_id"].to_numpy(),
-            "matched_session_id": flows["session_id"].to_numpy(),
-            "src_ip": flows["src_ip"].astype("object").to_numpy(),
-            "dst_ip": flows["dst_ip"].astype("object").to_numpy(),
-            "dst_port": pd.to_numeric(flows["dst_port"], errors="coerce").astype("Int64").to_numpy(),
-            "flow_t": _ns(flows["flow_time_utc"]).reset_index(drop=True),
+            "flow_id": network_flows["flow_id"].to_numpy(),
+            "matched_session_id": network_flows["session_id"].to_numpy(),
+            "src_ip": network_flows["src_ip"].astype("object").to_numpy(),
+            "dst_ip": network_flows["dst_ip"].astype("object").to_numpy(),
+            "dst_port": pd.to_numeric(network_flows["dst_port"], errors="coerce").astype("Int64").to_numpy(),
+            "flow_t": _ns(network_flows["flow_time_utc"]).reset_index(drop=True),
         }
     ).dropna(subset=["src_ip", "dst_ip", "dst_port", "flow_t"])
 
+    # Every (alert, network_flows row) pair with the same address triple, then the time window.
     j = a.merge(f, on=["src_ip", "dst_ip", "dst_port"], how="inner")
     if j.empty:
         return res
@@ -391,6 +387,7 @@ def correlate_siem(
     j = j[(j["delta_s"] <= before_s) & (j["delta_s"] >= -after_s)]
     if j.empty:
         return res
+    # Per alert: nearest candidate first, then count candidates and list them.
     j["abs_d"] = j["delta_s"].abs()
     j = j.sort_values(["_i", "abs_d", "flow_id"])
     g = j.groupby("_i")
@@ -411,7 +408,7 @@ def correlate_siem(
 
 def siem_sensitivity(
     alerts: pd.DataFrame,
-    flows: pd.DataFrame,
+    network_flows: pd.DataFrame,
     windows=(5, 30, 60, 120, 600),
     symmetric: bool = False,
     after_s: float = SIEM_AFTER_S,
@@ -419,9 +416,9 @@ def siem_sensitivity(
     """Counts per match_status for several window sizes (the table that justifies N)."""
     rows = []
     for w in windows:
-        r = correlate_siem(alerts, flows, before_s=w, after_s=w if symmetric else after_s)
+        r = correlate_siem(alerts, network_flows, before_s=w, after_s=w if symmetric else after_s)
         vc = r["match_status"].value_counts()
-        rows.append({"window_s": w, **{k: int(vc.get(k, 0)) for k in ("matched", "ambiguous", "unmatched", "cloud_ids")}})
+        rows.append({"window_s": w, **{k: int(vc.get(k, 0)) for k in ("matched", "ambiguous", "unmatched", "non_kestrel_source")}})
     return pd.DataFrame(rows).set_index("window_s")
 
 
@@ -458,6 +455,7 @@ def _session_map(act: pd.DataFrame) -> pd.DataFrame:
 
 
 def _activity_base(df: pd.DataFrame) -> pd.DataFrame:
+    """Columns every activity-sourced row shares: activity_id ('act:' + event_id), source file and format."""
     df = df.copy()
     df["activity_id"] = "act:" + df["event_id"]
     df["source_file"] = "agent_activity.parquet"
@@ -466,6 +464,7 @@ def _activity_base(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def _lifecycle(act: pd.DataFrame) -> pd.DataFrame:
+    """session.start / session.end / session.error rows -> activity_type 'lifecycle'."""
     lf = _activity_base(act.loc[act["event_type"].isin(LIFECYCLE_EVENTS)])
     lf["activity_type"] = "lifecycle"
     lf["activity_subtype"] = lf["event_type"]
@@ -474,10 +473,13 @@ def _lifecycle(act: pd.DataFrame) -> pd.DataFrame:
 
 
 def _prompt_turns(act: pd.DataFrame, pricing: pd.DataFrame) -> pd.DataFrame:
+    """llm.turn rows -> 'prompt_turn': tokens, cost at the effective price, injection indicators as risk."""
     pt = _activity_base(act.loc[act["event_type"] == "llm.turn"])
     pt["activity_type"] = "prompt_turn"
-    finish = _col(pt, "finish_reason")
-    pt["activity_subtype"] = finish.where(finish.notna(), _col(pt, "content_source"))
+    # Where the newest content in the turn's context came from (user, system, retrieved_web,
+    # tool_output): indirect injection arrives through retrieved_web / tool_output.
+    # (finish_reason is 'tool_call' on every turn, so it would say nothing here.)
+    pt["activity_subtype"] = _col(pt, "content_source")
     pt["target_resource"] = _col(pt, "model_id")
     pt["tokens_in"] = _col(pt, "input_tokens")
     pt["tokens_out"] = _col(pt, "output_tokens")
@@ -493,10 +495,12 @@ def _prompt_turns(act: pd.DataFrame, pricing: pd.DataFrame) -> pd.DataFrame:
 
 
 def _tool_calls(act: pd.DataFrame, policy_tools: pd.DataFrame) -> pd.DataFrame:
+    """tool.call rows -> 'tool_call': allowlist check (is_policy_violation), denials and violations as risk."""
     tc = _activity_base(act.loc[act["event_type"] == "tool.call"])
     tc["activity_type"] = "tool_call"
     tc["activity_subtype"] = tc["tool_id"]
-    tc["verdict"] = tc["status"]
+    # verdict = the platform's enforcement decision: a denied call was blocked, any other ran.
+    tc["verdict"] = np.where(tc["status"].eq("denied"), "blocked", "allowed")
     tc["is_policy_violation"] = tool_violations(tc, policy_tools)
     violated = tc["is_policy_violation"].fillna(False).to_numpy(dtype=bool)
     denied = (tc["status"] == "denied").to_numpy(dtype=bool)
@@ -507,7 +511,8 @@ def _tool_calls(act: pd.DataFrame, policy_tools: pd.DataFrame) -> pd.DataFrame:
     return tc
 
 
-def _flows(silver: dict, sess: pd.DataFrame, policies: pd.DataFrame) -> pd.DataFrame:
+def _network_flows(silver: dict, sess: pd.DataFrame, policies: pd.DataFrame) -> pd.DataFrame:
+    """network_flows rows -> 'network_flow': keys from the session, policy version, egress check."""
     nf = silver["network_flows"].copy()
     for c in ("tenant_id", "agent_sk", "task_id", "sandbox_profile_id"):
         nf[c] = nf["session_id"].map(sess[c])
@@ -532,10 +537,16 @@ def _flows(silver: dict, sess: pd.DataFrame, policies: pd.DataFrame) -> pd.DataF
         ~nf["sandbox_profile_id"].isin(set(policies["sandbox_profile_id"])),
         "NO_POLICY_PROFILE",
     )
+    nf["quality_flags"] = _add_flag(
+        nf["quality_flags"],
+        nf["dst_host"].isna() & nf["dst_ip"].isin(ip_to_host(nf).index),
+        "DST_HOST_RESOLVED_FROM_IP",
+    )
     return nf
 
 
 def _audit(silver: dict, sess: pd.DataFrame, policies: pd.DataFrame) -> pd.DataFrame:
+    """sandbox_audit rows -> 'sandbox_decision': keys from the session, the log's own policy version, DENY reason as risk."""
     sa = silver["sandbox_audit"].copy()
     for c in ("tenant_id", "agent_sk", "task_id", "sandbox_profile_id"):
         sa[c] = sa["session_id"].map(sess[c])
@@ -562,8 +573,9 @@ def _audit(silver: dict, sess: pd.DataFrame, policies: pd.DataFrame) -> pd.DataF
     return sa
 
 
-def _siem(silver: dict, sess: pd.DataFrame, flows: pd.DataFrame) -> pd.DataFrame:
-    corr = correlate_siem(silver["siem_alerts"], flows)
+def _siem(silver: dict, sess: pd.DataFrame, network_flows: pd.DataFrame) -> pd.DataFrame:
+    """siem_alerts rows -> 'siem_alert': linked to a session through the matched network_flows row."""
+    corr = correlate_siem(silver["siem_alerts"], network_flows)
     si = corr.copy()
     si["activity_id"] = "siem:" + si["alert_id"]
     si["source_file"] = "siem_alerts.json"
@@ -572,17 +584,21 @@ def _siem(silver: dict, sess: pd.DataFrame, flows: pd.DataFrame) -> pd.DataFrame
     si["activity_type"] = "siem_alert"
     si["activity_subtype"] = _col(si, "rule")
     si["status"] = _col(si, "severity")
-    si["verdict"] = _col(si, "severity")
-    host_col = _first_col(si, ["destination_host", "destination_ip", "dest_host", "dst_host", "dst_ip"], "alert destination")
-    port_col = _first_col(si, ["destination_port", "dest_port", "dst_port"], "alert port")
-    si["target_resource"] = si[host_col].astype(str) + ":" + si[port_col].astype(str)
+    # verdict stays empty: the platform took no decision on an alert, and the severity is the
+    # target's opinion (kept in risk_indicators).
+    si["target_resource"] = si["destination_host"].astype(str) + ":" + si["destination_port"].astype(str)
     si["session_id"] = si["matched_session_id"]
     for c in ("tenant_id", "agent_sk", "task_id"):
         si[c] = si["session_id"].map(sess[c])
-    si["risk_indicators"] = ""
+    # MITRE technique and the target system's severity, kept as signals (the severity is the
+    # target's opinion, not our verdict).
+    si["risk_indicators"] = _union(
+        _col(si, "technique_id", "").fillna("").astype(object),
+        ("severity_" + _col(si, "severity", "").fillna("").astype(str)).where(_col(si, "severity").notna(), ""),
+    )
     flags = _col(si, "quality_flags", "")
     flags = _add_flag(flags, si["match_status"].eq("ambiguous"), "AMBIGUOUS_MATCH")
-    flags = _add_flag(flags, si["match_status"].eq("cloud_ids"), "EXTERNAL_ALERT")
+    flags = _add_flag(flags, si["match_status"].eq("non_kestrel_source"), "NON_KESTREL_SOURCE")
     flags = _add_flag(flags, si["match_status"].eq("unmatched"), "UNMATCHED_ALERT")
     si["quality_flags"] = flags
     return si
@@ -592,7 +608,14 @@ def _siem(silver: dict, sess: pd.DataFrame, flows: pd.DataFrame) -> pd.DataFrame
 
 
 def build_canonical(silver: dict[str, pd.DataFrame]) -> pd.DataFrame:
-    """Map the six activity types into CANONICAL_COLUMNS and stack them."""
+    """Map the six activity types into CANONICAL_COLUMNS and stack them.
+
+    1. activity rows get agent_sk, sandbox profile and policy_version_applied (_prepare_activity)
+    2. one row per session from its session.start (_session_map), used by network_flows,
+       sandbox_audit and siem_alerts to inherit tenant / agent_sk / task / profile
+    3. each source is mapped by its own function, then _shape gives all of them the same
+       columns and types, and pd.concat stacks them
+    """
     agents = silver["agents"]
     policies = silver["policies"]
 
@@ -607,19 +630,22 @@ def build_canonical(silver: dict[str, pd.DataFrame]) -> pd.DataFrame:
         _tool_calls(act, silver["policy_tools"]),
     ]
     if "network_flows" in silver and not silver["network_flows"].empty:
-        frames.append(_flows(silver, sess, policies))
+        frames.append(_network_flows(silver, sess, policies))
     if "sandbox_audit" in silver and not silver["sandbox_audit"].empty:
         frames.append(_audit(silver, sess, policies))
     if "siem_alerts" in silver and not silver["siem_alerts"].empty:
-        flows_raw = silver["network_flows"] if "network_flows" in silver else silver["siem_alerts"].iloc[0:0]
-        frames.append(_siem(silver, sess, flows_raw))
+        network_flows = silver["network_flows"] if "network_flows" in silver else silver["siem_alerts"].iloc[0:0]
+        frames.append(_siem(silver, sess, network_flows))
 
     canonical = pd.concat([_shape(f) for f in frames], ignore_index=True)
     return canonical[CANONICAL_COLUMNS]
 
 
-def canonical_checks(df: pd.DataFrame) -> pd.Series:
-    """Promises the canonical table makes. Every entry must be True."""
+def canonical_checks(df: pd.DataFrame, silver: dict[str, pd.DataFrame] | None = None) -> pd.Series:
+    """Promises the canonical table makes. Every entry must be True.
+
+    With `silver`, also checks that every accepted silver row became exactly one canonical row.
+    """
     utc = "datetime64[ns, UTC]"
     activity_rows = df["activity_type"].isin(["lifecycle", "prompt_turn", "tool_call"])
     not_turn = df["activity_type"] != "prompt_turn"
@@ -632,8 +658,11 @@ def canonical_checks(df: pd.DataFrame) -> pd.Series:
         "source_file and source_format complete": df[["source_file", "source_format"]].notna().all().all(),
         "activity rows have tenant_id and agent_sk": df.loc[activity_rows, ["tenant_id", "agent_sk"]].notna().all().all(),
         "tokens and cost only on prompt turns": df.loc[not_turn, ["tokens_in", "tokens_out", "cost_usd"]].isna().all().all(),
-        "is_policy_violation only on tool calls and flows": df.loc[
+        "is_policy_violation only on tool calls and network_flows": df.loc[
             ~df["activity_type"].isin(["tool_call", "network_flow"]), "is_policy_violation"
         ].isna().all(),
     }
+    if silver is not None:
+        expected = sum(len(silver[k]) for k in ("activity", "network_flows", "sandbox_audit", "siem_alerts") if k in silver)
+        checks["one canonical row per accepted silver row"] = len(df) == expected
     return pd.Series({k: bool(v) for k, v in checks.items()})

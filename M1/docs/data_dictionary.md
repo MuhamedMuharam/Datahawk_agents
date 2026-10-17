@@ -101,12 +101,12 @@ The SIEM feed comes from the targeted systems and has no `session_id`; the link 
 | Time tolerance | The flow must start between **60 s before and 5 s after** the alert (`config.SIEM_WINDOW_BEFORE_S`, `SIEM_WINDOW_AFTER_S`). Alerts trail their flow by 2–43 s (p5–p95), so the window is one-sided around detection delay |
 | Classification | **matched**: exactly one flow; **ambiguous**: several flows (nearest attached, all candidates kept, counted separately); **unmatched**: none |
 | What a match gives | The alert inherits the flow's `session_id`, `tenant_id` and `agent_sk` |
-| Unmatchable alerts | 1,251 `cloud-ids` alerts come from `10.44.*` addresses that never appear in any flow (rules ending `_external`): attacks from outside Kestrel. Expected, not a defect; never forced into a match, reported as their own category (J4) |
+| Non-Kestrel source | Every alert comes from the attacked company's SIEM; what differs is the **attacker** (`source_ip`). An alert whose source IP never appears as a `src_ip` in network_flows was not made by a Kestrel sandbox: 1,251 alerts (all `cloud-ids`, `10.44.*`, rules ending `_external`). Found from the data, not from IP ranges; expected, never forced into a match, flagged `NON_KESTREL_SOURCE` (J4) |
 | Coverage (metric 8) | Reported over all alerts **and** over the matchable ones, with the denominator stated |
 
-Counts on the current silver tables (final numbers come from `integrate.correlate_siem` in phase 4):
+Counts from `integrate.siem_sensitivity` (the canonical table uses the 60 s / 5 s window):
 
-| Window (before / after the alert) | Matched | Ambiguous | Unmatched | of which external |
+| Window (before / after the alert) | Matched | Ambiguous | Unmatched (incl. non-Kestrel source) | of which non-Kestrel source |
 |---|---|---|---|---|
 | 30 s / 5 s | 1,654 | 16 | 2,084 | 1,251 |
 | **60 s / 5 s (chosen)** | **2,409** | **27** | **1,318** | 1,251 |
@@ -142,7 +142,7 @@ At 60 s, 67 alerts whose address triple does appear in the flows still find no f
 | `FINISHED_BEFORE_START` | activity | tool call `finished_at` before `event_time` | 1,603 |
 | `MISSING_OUTPUT_TOKENS` | activity | turn without `output_tokens` | 4,098 |
 | `MISSING_INPUT_TOKENS`, `MISSING_TASK`, `TENANT_ALIAS`, `UNKNOWN_TOOL`, `TENANT_AGENT_MISMATCH`, `UNKNOWN_INJECTION_INDICATOR`, `MALFORMED_FINISHED_AT` | activity | rules in place; no accepted row hit | 0 |
-| `MISSING_DST_HOST` | network_flows | connection to a raw IP | 3,507 |
+| `MISSING_DST_HOST` | network_flows | connection to a raw IP (resolved to a hostname for the policy check when possible, see section 9) | 3,507 |
 | `MISSING_GEO_COUNTRY` | network_flows | no country | 2,084 |
 | `MISSING_POLICY_VERSION` | sandbox_audit | `policy_version` was `-` | 2,446 |
 | `TENANT_ALIAS` | tenants | tenant id is an alias of another | 1 |
@@ -225,7 +225,7 @@ One row per accepted activity event. Every table also has `source_file`, `source
 
 ## 9. Canonical activity table (phase 4)
 
-The required output shape (Dataset Description §5), built by `integrate.build_canonical` from the silver tables. To be completed with the phase 4 review.
+The required output shape (Dataset Description §5), built by `integrate.build_canonical` from the silver tables: 1,156,592 rows, exactly one per accepted silver row (checked). The value of every column per activity type is detailed in [`decisions.md`](decisions.md), section "Canonical activity table: what fills each column".
 
 | Column | Source of truth |
 |---|---|
@@ -234,10 +234,11 @@ The required output shape (Dataset Description §5), built by `integrate.build_c
 | `event_time_utc`, `ingest_time_utc`, `lateness_s` | 2.1; ingest/lateness only exist for activity rows |
 | `tenant_id`, `agent_sk`, `session_id`, `task_id` | Resolved keys (2.4); `agent_sk` from the row's own agent version; SIEM rows get them through correlation (2.5) |
 | `activity_type` | `lifecycle`, `prompt_turn`, `tool_call`, `network_flow`, `sandbox_decision`, `siem_alert` |
-| `activity_subtype` | The source's own event, action or rule name |
-| `status`, `verdict` | Normalised outcome |
+| `activity_subtype` | The source's own name for the event: lifecycle event type, turn `content_source` (where indirect injection arrives), tool id, protocol, audit action, SIEM rule |
+| `status` | What happened to the event: `ok`/`error` (lifecycle, turns), `success`/`failure`/`denied`/`timeout` (tool calls), `allowed`/`blocked`/`logged_only` (network_flows), `allow`/`deny` (audit), the target's severity (SIEM) |
+| `verdict` | The **platform's** enforcement decision: tool calls `blocked` (denied) or `allowed`, network_flows `allowed`/`blocked`/`logged_only`, audit `ALLOW`/`DENY`; empty for lifecycle, turns and SIEM. Compare with `is_policy_violation`, which is **our** judgement |
 | `target_resource` | Host, table, path or tool touched |
-| `policy_version_applied`, `is_policy_violation` | Policy version whose `[effective_from, effective_to)` holds `event_time_utc`; violation evaluated for tool calls (tool not allowed) and flows (deny-all, denied port, or no allowlist match with wildcard matching); null where the agent has no policy |
-| `risk_indicators` | Union of injection indicators, denials and violations |
+| `policy_version_applied`, `is_policy_violation` | Policy version whose `[effective_from, effective_to)` holds `event_time_utc`; violation evaluated for tool calls (tool not allowed) and network_flows (deny-all, denied port, or no allowlist match with wildcard matching; a raw IP is first resolved to the single hostname other network_flows rows show for it); null where the agent has no policy |
+| `risk_indicators` | Pipe-separated signals, each one an indicator: injection indicators (turns), `TOOL_DENIED` / `POLICY_VIOLATION` (tool calls), `EGRESS_VIOLATION` (network_flows), DENY reason (audit), MITRE technique + `severity_<level>` (SIEM) |
 | `tokens_in`, `tokens_out`, `cost_usd` | Prompt turns only; cost at the price effective at turn time; null when a count or the price is null (2.2). |
-| `quality_flags` | Carried from silver, plus flags added during integration |
+| `quality_flags` | Carried from silver, plus flags added during integration: `NO_POLICY_PROFILE`, `NO_PRICE`, `DST_HOST_RESOLVED_FROM_IP`, `AMBIGUOUS_MATCH`, `UNMATCHED_ALERT`, `NON_KESTREL_SOURCE` (meanings in `decisions.md`) |
