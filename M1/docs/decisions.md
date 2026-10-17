@@ -2,7 +2,7 @@
 
 Every data problem we found, how we found it, and what we decided to do about it. Problem IDs match the findings table at the end of `notebooks/01_profile.ipynb`; the code for each decision is in `kestrel_clean/clean.py` (function named in the last column). Counts come from the current pipeline run (`output/clean_log.csv`, `output/rejected_records.parquet`). Unless a row says otherwise, a count is **raw rows of the file** (duplicate copies included); "unique" means after deduplication on `event_id`, and "accepted" means rows that reached the silver table.
 
-**Add a row whenever a new problem or decision appears, and update the change log at the bottom.**
+**Add a row whenever a new problem or decision appears.**
 
 ## How to read the "Decision" column
 
@@ -191,33 +191,3 @@ These come on top of the flags set during cleaning (A/R/P/F/S/J tables above); t
 | `NON_KESTREL_SOURCE` | siem_alert | The alert's source IP (the attacker) never appears as a `src_ip` in network_flows: the attack came from outside Kestrel, so there is nothing on our side to link (expected, never forced) | 1,251 |
 
 `UNKNOWN_SANDBOX_PROFILE` (cleaning, R7) and `NO_POLICY_PROFILE` (here) have the same cause: the first marks the **agent version** in the `agents` table, the second marks every **event** of that agent in the canonical table, where the consequence (no policy check) shows.
-
-## Still open (to decide in phases 4 and 5)
-
-| # | Question | Proposed |
-|---|---|---|
-| 1 | Missing token counts in metrics: null-excluded or zero? | Null-excluded, with the zero version shown next to it on one metric |
-| 2 | SIEM correlation window | Flow between 60 s before and 5 s after the alert; show the sensitivity table |
-| 3 | Ambiguous SIEM matches (several flows) | Attach the nearest flow, flag `AMBIGUOUS_MATCH`, count separately |
-| 4 | Turns on `mdl_kst_nano_1` (no price) | `cost_usd` null + flag; report how many turns have no cost |
-| 5 | Raw data in git or an unzip step | Currently an unzip step (see `M1/README.md`) |
-
-## Change log
-
-| Date | Change |
-|---|---|
-| 2026-10-14 | First version: all problems from the profiling notebook and the phase 3 decisions |
-| 2026-10-14 | Profiling made generic (no hard-coded ids); notebook findings now use the same IDs as this file |
-| 2026-10-14 | Added A27 (injection-indicator enum check); corrected A1 redelivery delay (1 s to 10 min, not 55 min) |
-| 2026-10-15 | Stated explicitly that applying `ORPHAN_EVENT` to flows and audit lines is our extension of the spec |
-| 2026-10-16 | Phase 3 results: rejects broken down by source and reason (incl. the 524 `UNPARSEABLE_RECORD` audit lines); unused reasons explained |
-| 2026-10-16 | A13: missing status derived (error_class for tool calls, `ok` for turns) instead of rejected, 730 rows kept; A12: 17 `succeeded` rows with an `error_class` flagged `STATUS_ERROR_CLASS_CONFLICT` |
-| 2026-10-16 | A12 revised: status of `succeeded` rows taken from `error_class` (evidence in profiling 2.6), not mapped to `success` |
-| 2026-10-16 | A17, A18: negative `latency_ms` / `input_tokens` repaired as flipped signs (absolute value + flag) instead of nulled |
-| 2026-10-16 | Declared what "required" means (from the spec's FILLED ON column); `sandbox_instance_id` added to the required list (no row affected) |
-| 2026-10-16 | Counts re-checked against the current run: A6 accepted late rows 13,906 (was 13,893) and the share of late rows that are duplicates (34%, not "most"); A4/A5, A19, A20, R11 now give raw and unique counts; count convention stated at the top |
-| 2026-10-16 | R1, R9, R11: reasons expanded (alias kept for future records; why tool aliases matter; turns outside every price window = unknown price) |
-| 2026-10-16 | A12: flag `STATUS_ERROR_CLASS_CONFLICT` renamed `STATUS_CHANGED_BY_ERROR_CLASS` (the status is now resolved from `error_class`, so it is no longer an open conflict) |
-| 2026-10-17 | New section: what fills each column of the canonical activity table |
-| 2026-10-17 | Canonical: prompt_turn `activity_subtype` = content_source (finish_reason was constant); SIEM `risk_indicators` = technique + severity; canonical check that rows = accepted silver rows |
-| 2026-10-17 | Canonical: `verdict` = platform enforcement decision (tool calls allowed/blocked, SIEM empty); raw-IP network_flows resolved to hostnames before the allowlist check (1,057 false violations removed); non-Kestrel SIEM alerts found from the data, flag renamed `NON_KESTREL_SOURCE`; table of canonical quality flags |
