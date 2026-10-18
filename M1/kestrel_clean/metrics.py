@@ -36,12 +36,14 @@ def session_table(activity: pd.DataFrame) -> pd.DataFrame:
             .sort_values("event_time_utc")
             .groupby("session_id")
             .agg(terminal_type=("event_type", "first"),
-                 terminal_time=("event_time_utc", "first")))
+                 terminal_time=("event_time_utc", "first"),
+                 terminal_latency_ms=("latency_ms", "first")))
     turns = (a[a["event_type"] == "llm.turn"]
              .groupby("session_id").size().rename("n_turns"))
     seq = a.groupby("session_id")["sequence_number"].agg(
         min_seq="min", max_seq="max", n_seq="nunique")
-    lat = a.groupby("session_id")["latency_ms"].sum(min_count=1).rename("latency_sum_ms")
+    body = a[a["event_type"].isin(["llm.turn", "tool.call"])]
+    lat = body.groupby("session_id")["latency_ms"].sum(min_count=1).rename("latency_sum_ms")
 
     s = (pd.DataFrame(index=pd.Index(a["session_id"].unique(), name="session_id"))
          .join([start, term, turns, seq, lat]))
@@ -96,14 +98,19 @@ def metric_2_duration(activity: pd.DataFrame, tolerance_s: float = 1.0) -> dict:
         "negative_durations": negative,
     }
 
-    # Cross-check only: latency_ms is per event and may never replace the duration.
-    # Summed event latency cannot exceed the wall-clock duration, so "disagree" means
-    # sum(latency_ms) > duration + tolerance. Sessions with no latency are not counted.
-    chk = term.dropna(subset=["latency_sum_ms"])
-    disagree = chk["latency_sum_ms"] / 1000 > chk["duration_s"] + tolerance_s
+    # Cross-check only. In this pack the terminal row's latency_ms is the session's own
+    # end-to-end time, so it must equal the duration we derive from the two event_times.
+    # Disagree = |terminal latency_ms / 1000 - duration| > tolerance_s.
+    chk = term.dropna(subset=["terminal_latency_ms"])
+    diff = (chk["terminal_latency_ms"].abs() / 1000 - chk["duration_s"]).abs()
+    disagree = diff > tolerance_s
     values["crosscheck_sessions"] = len(chk)
     values["crosscheck_disagree"] = int(disagree.sum())
     values["crosscheck_disagree_rate"] = float(disagree.mean()) if len(chk) else np.nan
+    # Second check: turn + tool latencies can never add up to more than the duration.
+    body = term.dropna(subset=["latency_sum_ms"])
+    values["body_latency_exceeds_duration"] = int(
+        (body["latency_sum_ms"].abs() / 1000 > body["duration_s"] + tolerance_s).sum())
 
     policy = {
         "denominator": "terminal sessions that also have a session.start",
@@ -111,8 +118,9 @@ def metric_2_duration(activity: pd.DataFrame, tolerance_s: float = 1.0) -> dict:
         "percentile": "pandas quantile, interpolation='linear' (exact, not approximate)",
         "population": "accepted rows only; non-terminal sessions excluded",
         "late_events": "included; event_time (not ingest_time) is used for both ends",
-        "nulls": f"latency_ms nulled by cleaning is skipped in the cross-check; "
-                 f"disagreement = summed latency exceeds duration by > {tolerance_s}s",
+        "nulls": "sessions whose terminal row has no latency_ms are skipped in the cross-check",
+        "crosscheck": f"disagree = |terminal latency_ms/1000 - derived duration| > {tolerance_s}s; "
+                      "latency_ms is never used to compute the metric itself",
     }
     return {"values": values, "policy": policy}
 
@@ -335,7 +343,8 @@ def run_all(activity, canonical, rejects, received) -> dict:
 
 
 def _md_table(df: pd.DataFrame) -> str:
-    df = df.reset_index()
+    if not isinstance(df.index, pd.RangeIndex):
+        df = df.reset_index()
     out = ["| " + " | ".join(map(str, df.columns)) + " |", "|" + "---|" * len(df.columns)]
     for _, r in df.iterrows():
         out.append("| " + " | ".join(f"{v:,.4f}" if isinstance(v, float) else str(v) for v in r) + " |")
@@ -351,6 +360,8 @@ def _md_value(k, v) -> str:
         return f"\n**{k}**\n\n" + "\n".join(_md_value(a, b) for a, b in v.items())
     if v is None:
         return ""
+    if isinstance(v, (bool, np.bool_)):
+        return f"- {k}: {bool(v)}"
     if isinstance(v, float):
         return f"- {k}: {v:,.4f}"
     return f"- {k}: {v:,}" if isinstance(v, (int, np.integer)) else f"- {k}: {v}"
