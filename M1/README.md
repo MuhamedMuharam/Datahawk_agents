@@ -15,9 +15,9 @@ kestrel-telemetry-pack-v1/  ──►  read.py  ──►  clean.py  ──►  
 | 1 | Read every file in its own format (`read.py`) | done |
 | 2 | Profile: what is wrong, before fixing (`notebooks/01_profile.ipynb`) | done |
 | 3 | Clean: UTC, dedup, entity resolution, repairs, rejects (`clean.py`) | done |
-| 4 | Canonical table, policy join, SIEM correlation (`integrate.py`) | next |
-| 5 | Metrics 1, 2, 8, 9 (`metrics.py`) | to do |
-| 6 | Data dictionary, data-quality findings, clean-clone test (`docs/`) | to do |
+| 4 | Canonical table, policy join, SIEM correlation (`integrate.py`) | done |
+| 5 | Metrics 1, 2, 8, 9 (`metrics.py`) | done |
+| 6 | Data dictionary, data-quality findings, clean-clone test (`docs/`) | done |
 
 ## Where to start reading
 
