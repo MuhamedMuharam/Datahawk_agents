@@ -98,23 +98,22 @@ The SIEM feed comes from the targeted systems and has no `session_id`; the link 
 | Item | Policy |
 |---|---|
 | Key | `siem.source_ip = flow.src_ip`, `siem.destination_host = flow.dst_ip`, `siem.destination_port = flow.dst_port` |
-| Time tolerance | Absolute alert/flow time difference **<= 60 s**, inclusive on both sides (`config.SIEM_WINDOW_BEFORE_S`, `SIEM_WINDOW_AFTER_S`). This follows the dataset contract; earlier asymmetric sensitivity results are retained below for comparison |
+| Time tolerance | The flow must start between **60 s before and 5 s after** the alert (`config.SIEM_WINDOW_BEFORE_S`, `SIEM_WINDOW_AFTER_S`). Detection follows activity: the flow happens first and the target's SIEM raises the alert afterwards, so the window mostly looks back. Alerts trail their nearest flow by 2.4–43.2 s (p5–p95), so 60 s back covers the detection delay with margin; 5 s forward absorbs clock skew between the two systems (5 alerts are stamped up to 1.6 s before their flow). Full reasoning in `decisions.md` J3 |
 | Classification | **matched**: exactly one flow; **ambiguous**: several flows (nearest attached, all candidates kept, counted separately); **unmatched**: none |
 | What a match gives | The alert inherits the flow's `session_id`, `tenant_id` and `agent_sk` |
 | Non-Kestrel source | Every alert comes from the attacked company's SIEM; what differs is the **attacker** (`source_ip`). An alert whose source IP never appears as a `src_ip` in network_flows was not made by a Kestrel sandbox: 1,251 alerts (all `cloud-ids`, `10.44.*`, rules ending `_external`). Found from the data, not from IP ranges; expected, never forced into a match, flagged `NON_KESTREL_SOURCE` (J4) |
 | Coverage (metric 8) | Reported over all alerts **and** over the matchable ones, with the denominator stated |
 
-Historical asymmetric sensitivity counts (the current canonical table uses +/-60 s; see the selected row):
+Counts from `integrate.siem_sensitivity` (the canonical table uses the 60 s / 5 s window):
 
 | Window (before / after the alert) | Matched | Ambiguous | Unmatched (incl. non-Kestrel source) | of which non-Kestrel source |
 |---|---|---|---|---|
 | 30 s / 5 s | 1,654 | 16 | 2,084 | 1,251 |
-| 60 s / 5 s (historical) | **2,409** | **27** | **1,318** | 1,251 |
-| **60 s / 60 s (chosen)** | **2,409** | **27** | **1,318** | **1,251** |
+| **60 s / 5 s (chosen)** | **2,409** | **27** | **1,318** | 1,251 |
 | 120 s / 5 s | 2,409 | 27 | 1,318 | 1,251 |
 | 600 s / 5 s | 2,476 | 27 | 1,251 | 1,251 |
 
-At 60 s, 67 alerts whose address triple does appear in the flows still find no flow (their lag is up to ~390 s). Widening to 600 s would match them; to be settled with the phase 4 review.
+**Why 60 s and not wider.** Widening from 60 s to 120 s adds nothing, and only a 10× wider window (600 s) adds the last 67 alerts. Those 67 do share an address triple with some flow, but their nearest flow is 155–393 s earlier, while every matched alert sits within 45 s of its flow. Nothing falls between 45 s and 155 s, so 60 s sits in that empty gap. Linking an alert to a connection made several minutes earlier is far outside the detection delay seen everywhere else, and could attach the alert to the wrong session. The 67 are therefore reported as **unmatched** (flag `UNMATCHED_ALERT`), not forced into a match, as the spec asks. The window is declared and all three counts are reported (metric 8b in `metrics.md`).
 
 ### 2.6 Rejection rules
 
@@ -249,4 +248,4 @@ Metric definitions and values are in [`docs/metrics.md`](metrics.md), generated 
 
 ## Integration contract corrections
 
-Agent keys must be valid at event time. SIEM matching uses the symmetric 60-second window described in section 2.5, with candidate evidence retained in `siem_correlation` and `siem_correlation_candidates`. Canonical audit policy versions come from the effective interval; logged versions remain in `audit_policy_evidence` and silver, and disagreements receive `POLICY_VERSION_MISMATCH`.
+Agent keys must be valid at event time. SIEM matching uses the 60 s before / 5 s after window described in section 2.5, with candidate evidence retained in `siem_correlation` and `siem_correlation_candidates`. Canonical audit policy versions come from the effective interval; logged versions remain in `audit_policy_evidence` and silver, and disagreements receive `POLICY_VERSION_MISMATCH`.

@@ -115,7 +115,7 @@ Every data problem we found, how we found it, and what we decided to do about it
 |---|---|---|---|---|---|---|
 | J1 | Envelope + nested `destination` / `technique` objects | Structure | all | **Flatten** with `json_normalize`; dots become underscores | Tables need flat columns | `read_siem_alerts` |
 | J2 | Three different UTC offsets, one per source system: `corp-siem` +02:00 (1,912), `cloud-ids` −05:00 (1,251), `egress-proxy` +03:00 (591) | Offset per source system | all | **Repair**: convert to UTC, keep `detected_at_offset` for evidence | Offsets are explicit, and after conversion alerts trail their flows by a consistent 2–43 s (p5–p95), so the offsets are honest | `clean_siem_alerts` |
-| J3 | No `session_id` | Schema | all | **Phase 4**: correlate to flows on `source_ip = src_ip`, `destination_host = dst_ip`, `destination_port = dst_port`, absolute alert/flow time difference <= 60 s (inclusive) | Spec: declare the rule and tolerance, report matched / ambiguous / unmatched | `integrate.correlate_siem` |
+| J3 | No `session_id` | Schema; time gap between each alert and the nearest flow with the same address triple (2,503 alerts) | all | **Phase 4**: correlate to flows on `source_ip = src_ip`, `destination_host = dst_ip`, `destination_port = dst_port`, flow starting between **60 s before and 5 s after** the alert. Exactly one flow = matched; several = ambiguous (nearest attached, flagged); none = unmatched (never forced) | **Detection follows activity**: the flow is the agent's connection, the alert is the target's SIEM noticing it afterwards, so the window looks back from the alert. Measured gap (alert minus nearest flow): p5 2.4 s, median 21.8 s, p95 43.2 s, so **60 s back** covers the detection delay with margin. **5 s forward** absorbs clock skew between two independent systems: 5 alerts are stamped up to 1.6 s *before* their flow and would be lost with a 0 s margin. The full sensitivity table is in `data_dictionary.md` §2.5. Spec: declare the rule and tolerance, report matched / ambiguous / unmatched | `integrate.correlate_siem` |
 | J4 | `cloud-ids` alerts come from `10.44.*` addresses that never appear in the flows (rules ending `_external`) | `source_ip` vs flow `src_ip`, by source system | 1,251 | **Keep**, report as unmatchable; never force a match | Activity from outside Kestrel (spec: "do not force them") | phase 4 |
 | J5 | `severity` is the target system's opinion | Spec | — | **Keep** as an attribute, never used as our verdict | Spec | — |
 
@@ -187,7 +187,7 @@ These come on top of the flags set during cleaning (A/R/P/F/S/J tables above); t
 | `NO_PRICE` | prompt_turn | Both token counts exist but no price can be applied (the model's price is null: `mdl_kst_nano_1`), so `cost_usd` is empty | 28,496 |
 | `DST_HOST_RESOLVED_FROM_IP` | network_flow | The row had no `dst_host` (raw IP); its IP always appears with one single hostname in other network_flows rows, so that hostname was used for the allowlist check | 1,190 |
 | `AMBIGUOUS_MATCH` | siem_alert | Several network_flows rows fit the alert's address and time window; the nearest was attached | 27 |
-| `UNMATCHED_ALERT` | siem_alert | The attacker IP is a Kestrel sandbox, but no network_flows row fits the time window | 67 |
+| `UNMATCHED_ALERT` | siem_alert | The attacker IP is a Kestrel sandbox, but no network_flows row fits the time window (their nearest flow is 155–393 s earlier, far beyond the normal 2–45 s detection delay; see J3) | 67 |
 | `NON_KESTREL_SOURCE` | siem_alert | The alert's source IP (the attacker) never appears as a `src_ip` in network_flows: the attack came from outside Kestrel, so there is nothing on our side to link (expected, never forced) | 1,251 |
 
 `UNKNOWN_SANDBOX_PROFILE` (cleaning, R7) and `NO_POLICY_PROFILE` (here) have the same cause: the first marks the **agent version** in the `agents` table, the second marks every **event** of that agent in the canonical table, where the consequence (no policy check) shows.
@@ -202,8 +202,10 @@ These come on top of the flags set during cleaning (A/R/P/F/S/J tables above); t
 | M4 | Rejected rate reported overall (0.97%) and per file (activity 1.14%); denominator is raw rows received, duplicates included | Spec: received = raw rows including duplicates |
 | M5 | SIEM coverage reported three ways: strict (64.2%), with ambiguous (64.9%), and without external alerts (96.2%) | The 1,251 external alerts can never match by design |
 
-## Integration gap corrections
+## Integration checks and evidence tables
 
-Invalid event-time agent versions are rejected without substituting a different release. SIEM candidate rows and audit logged/effective versions are persisted. Column mappings and correlation policies are documented in [data_dictionary.md](data_dictionary.md).
+- **Agent version valid at event time.** An event whose `(agent_id, release_version)` window does not contain its `event_time_utc` is rejected as `SCHEMA_VIOLATION`, never moved to another release (0 rows in this pack).
+- **Evidence tables.** `siem_correlation` and `siem_correlation_candidates` keep every candidate flow behind a SIEM match; `audit_policy_evidence` keeps the logged and the effective policy version of every audit decision (disagreements flagged `POLICY_VERSION_MISMATCH`, 0 in this pack).
+- **`activity_subtype`** carries the source-specific detail within each family (content source for turns, tool id for tool calls, action for audit, rule for SIEM), because `activity_type` already names the family.
 
-The original richer subtype mapping is restored: content source for turns and tool ID for tool calls. This is a documented interpretation of the contract: `activity_type` identifies the family, while `activity_subtype` retains useful source-specific detail, consistent with audit actions and SIEM rules. It supersedes the literal event-name subtype decision recorded in the earlier PDF report.
+Column mappings and correlation policies are in [data_dictionary.md](data_dictionary.md).

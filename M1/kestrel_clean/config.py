@@ -74,9 +74,10 @@ LATE_THRESHOLD_S = 10  # late event: ingest_time - event_time > 10 s
 AUDIT_LOG_YEAR = 2026  # syslog lines carry no year; the pack covers 2026-01-31 .. 2026-03-31
 AUDIT_LOG_UTC_OFFSET_H = 2  # every sandbox host writes fixed UTC+02:00, no DST
 
-# SIEM correlation: absolute alert/flow time difference <= 60 seconds.
+# SIEM <-> network-flow correlation window: the flow must start between
+# SIEM_WINDOW_BEFORE_S before and SIEM_WINDOW_AFTER_S after the alert.
 SIEM_WINDOW_BEFORE_S = 60
-SIEM_WINDOW_AFTER_S = 60
+SIEM_WINDOW_AFTER_S = 5
 
 # --- Closed enums ---------------------------------------------------------------------
 # Rejection reasons in priority order: when several apply, the first one wins.

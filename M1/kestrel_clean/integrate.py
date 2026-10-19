@@ -31,7 +31,7 @@ except ImportError:  # imported outside the package
     _cfg = None
 
 SIEM_BEFORE_S = getattr(_cfg, "SIEM_WINDOW_BEFORE_S", 60)
-SIEM_AFTER_S = getattr(_cfg, "SIEM_WINDOW_AFTER_S", 60)
+SIEM_AFTER_S = getattr(_cfg, "SIEM_WINDOW_AFTER_S", 5)
 
 ACTIVITY_TYPES = [
     "lifecycle",
@@ -440,10 +440,10 @@ def siem_sensitivity(
     alerts: pd.DataFrame,
     network_flows: pd.DataFrame,
     windows=(5, 30, 60, 120, 600),
-    symmetric: bool = True,
+    symmetric: bool = False,
     after_s: float = SIEM_AFTER_S,
 ) -> pd.DataFrame:
-    """Counts per match_status for several window sizes (the table that justifies N)."""
+    """Counts per match_status for several look-back windows, each with after_s forward (the table that justifies N)."""
     rows = []
     for w in windows:
         r = correlate_siem(alerts, network_flows, before_s=w, after_s=w if symmetric else after_s)
@@ -600,7 +600,7 @@ def _audit(silver: dict, sess: pd.DataFrame, policies: pd.DataFrame) -> pd.DataF
     sa["quality_flags"] = _add_flag(_col(sa, "quality_flags", ""),
                                     sa["policy_version_mismatch"].fillna(False), "POLICY_VERSION_MISMATCH")
     sa["quality_flags"] = _add_flag(
-        _col(sa, "quality_flags", ""),
+        sa["quality_flags"],
         ~sa["sandbox_profile_id"].isin(set(policies["sandbox_profile_id"])),
         "NO_POLICY_PROFILE",
     )
