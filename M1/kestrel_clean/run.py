@@ -112,8 +112,9 @@ def main(argv: list[str] | None = None) -> dict[str, pd.DataFrame]:
     print(silver["reconciliation"].to_string(), flush=True)
 
     # Phase 4: canonical activity table
-    canonical = integrate.build_canonical(silver)
-    canonical_checks = integrate.canonical_checks(canonical, silver)
+    integration_tables = integrate.build_integration(silver)
+    canonical = integration_tables["canonical_activity"]
+    canonical_checks = integrate.canonical_checks(canonical, silver, integration_tables)
     if not canonical_checks.all():
         raise SystemExit(f"canonical checks failed:\n{canonical_checks[~canonical_checks]}")
     _say(f"canonical: {len(canonical):,} rows", started)

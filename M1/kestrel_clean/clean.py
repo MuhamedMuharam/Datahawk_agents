@@ -39,6 +39,9 @@ class StepLog:
 
     def __init__(self) -> None:
         self.rows: list[dict] = []
+        # Reference cleaners keep their DataFrame return types for existing notebooks.
+        self.reference_rejects: list[pd.DataFrame] = []
+        self.references: dict[str, pd.DataFrame] = {}
 
     def add(self, source: str, step: str, rows: int, note: str = "") -> None:
         self.rows.append({"source": source, "step": step, "rows": int(rows), "note": note})
@@ -86,7 +89,8 @@ def make_rejects(bronze_rows: pd.DataFrame, reasons: pd.Series, id_column: str |
         "source_line": bronze_rows["source_line"].astype("int64").to_numpy(),
         "record_id": bronze_rows[id_column].to_numpy() if id_column else None,
         "reason": reasons.loc[bronze_rows.index].to_numpy(),
-        "raw_payload": payload.to_json(orient="records", lines=True, date_format="iso").splitlines(),
+        "raw_payload": (bronze_rows["raw_policy"].to_numpy() if "raw_policy" in bronze_rows
+                        else payload.to_json(orient="records", lines=True, date_format="iso").splitlines()),
     })
 
 
@@ -103,6 +107,40 @@ def _split(frame: pd.DataFrame, bronze: pd.DataFrame, reason: pd.Series, id_colu
 
 def _boolean(text: pd.Series) -> pd.Series:
     return text.str.strip().str.lower().map({"true": True, "false": False}).astype("boolean")
+
+
+def parse_integer(raw: pd.Series) -> tuple[pd.Series, pd.Series]:
+    """Nullable int64 plus a mask for supplied values that are not finite int64s.
+
+    Missing values stay missing. Invalid supplied values become null only in the
+    working frame; callers retain the raw value in the rejection payload.
+    """
+    value = pd.to_numeric(raw, errors="coerce")
+    valid = (value.notna() & np.isfinite(value.astype(float))
+             & value.mod(1).eq(0) & value.ge(-(2**63)) & value.lt(2**63))
+    invalid = raw.notna() & ~valid
+    return value.where(valid).astype("Int64"), invalid
+
+
+def _reference_rows(frame: pd.DataFrame, bronze: pd.DataFrame, keys: list[str],
+                    source: str, log: StepLog, masks: dict | None = None) -> pd.DataFrame:
+    """Keep the earliest source row per natural key; account for every rejected row."""
+    ordered = frame.sort_values("source_line").index
+    duplicate = pd.Series(False, index=frame.index)
+    duplicate.loc[ordered] = frame.loc[ordered].duplicated(keys, keep="first").to_numpy()
+    reasons = first_reason({**(masks or {}), "DUPLICATE_EVENT_ID": duplicate,
+                            "MISSING_REQUIRED_FIELD": bronze[keys].isna().any(axis=1)}, frame.index)
+    accepted, rejected = _split(frame, bronze, reasons, keys[0], source, log)
+    log.reference_rejects.append(rejected)
+    return accepted
+
+
+def _flag_enum(frame: pd.DataFrame, column: str, allowed: list[str], log: StepLog,
+               source: str, flag: str | None = None) -> None:
+    """Reference metadata remains usable, but off-contract values are visible."""
+    mask = frame[column].notna() & ~frame[column].isin(allowed)
+    log.add(source, f"invalid {column} (kept, flagged)",
+            add_flag(frame, mask, flag or f"INVALID_{column.upper()}"))
 
 
 # =========================================================================================
@@ -187,6 +225,12 @@ def clean_tenants(bronze: pd.DataFrame, log: StepLog) -> pd.DataFrame:
     t["quality_flags"] = ""
     t["onboarded_at"] = parse_iso_utc(t["onboarded_at"])
     t["is_active"] = _boolean(t["is_active"])
+    t = _reference_rows(t, bronze, ["tenant_id"], "tenants", log, {
+        "MALFORMED_TIMESTAMP": t["onboarded_at"].isna() & bronze["onboarded_at"].notna(),
+    })
+    _flag_enum(t, "industry", ["finance", "healthcare", "logistics", "retail", "public_sector"], log, "tenants")
+    _flag_enum(t, "plan_tier", ["starter", "growth", "enterprise"], log, "tenants")
+    add_flag(t, t["is_active"].isna(), "INVALID_IS_ACTIVE")
 
     name_key = (t["tenant_name"].str.lower()
                 .str.replace(r"[^a-z0-9 ]", " ", regex=True)
@@ -234,7 +278,14 @@ def clean_agents(bronze: pd.DataFrame, tenants: pd.DataFrame, policies: pd.DataF
 
     a["launch_date"] = pd.to_datetime(a["launch_date"], format="%Y-%m-%d", errors="coerce").dt.tz_localize("UTC")
     a["is_deprecated"] = _boolean(a["is_deprecated"])
-    a["max_tool_calls_per_session"] = pd.to_numeric(a["max_tool_calls_per_session"], errors="coerce").astype("Int64")
+    a["max_tool_calls_per_session"], invalid_budget = parse_integer(a["max_tool_calls_per_session"])
+    bad_budget = invalid_budget | a["max_tool_calls_per_session"].lt(0).fillna(False)
+    add_flag(a, bad_budget, "INVALID_MAX_TOOL_CALLS_PER_SESSION")
+    a.loc[bad_budget, "max_tool_calls_per_session"] = pd.NA
+    add_flag(a, a["launch_date"].isna(), "INVALID_LAUNCH_DATE")
+    add_flag(a, a["is_deprecated"].isna(), "INVALID_IS_DEPRECATED")
+    _flag_enum(a, "agent_type", ["research", "support", "ops", "analytics", "coding"], log, "agents")
+    _flag_enum(a, "autonomy_level", ["supervised", "semi_autonomous", "autonomous"], log, "agents")
 
     a = a.sort_values(["agent_id", "launch_date"]).reset_index(drop=True)
     a["valid_from"] = a["launch_date"]
@@ -252,23 +303,24 @@ def clean_agents(bronze: pd.DataFrame, tenants: pd.DataFrame, policies: pd.DataF
 def clean_tools(bronze: pd.DataFrame, log: StepLog) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Tool versions, an alias table (every name a tool has used -> tool_id), and rejects.
 
-    * Exact duplicate rows are rejected as DUPLICATE_EVENT_ID.
+    * Duplicate natural keys are rejected as DUPLICATE_EVENT_ID; earliest source row wins.
     * A tool whose category differs between versions keeps each version's own value,
       flagged CATEGORY_DIFFERS_BY_VERSION (tl_code_exec: code_exec vs shell).
     """
     t = bronze.copy()
     t["quality_flags"] = ""
-    content = [c for c in t.columns if c not in ("source_file", "source_line", "quality_flags")]
-    exact = t.duplicated(content, keep="first")
+    t = t.sort_values("source_line")
+    # Deterministic policy for identical and conflicting duplicate natural keys.
+    exact = t.duplicated(["tool_id", "tool_version"], keep="first")
     reason = pd.Series(np.where(exact, "DUPLICATE_EVENT_ID", None), index=t.index)
     rejects = make_rejects(bronze.loc[exact], reason, "tool_id")
-    log.add("tools", "reject: DUPLICATE_EVENT_ID (exact duplicate row)", exact.sum())
+    log.add("tools", "reject: DUPLICATE_EVENT_ID (duplicate natural key)", exact.sum())
     t = t.loc[~exact].reset_index(drop=True)
 
-    if t.duplicated(["tool_id", "tool_version"]).any():
-        raise ValueError("tools: (tool_id, tool_version) still repeats with different content")
-
     t["requires_approval"] = _boolean(t["requires_approval"])
+    add_flag(t, t["requires_approval"].isna(), "INVALID_REQUIRES_APPROVAL")
+    _flag_enum(t, "tool_category", ["retrieval", "database", "shell", "network", "filesystem", "messaging", "code_exec"], log, "tools")
+    _flag_enum(t, "risk_tier", ["low", "medium", "high", "critical"], log, "tools")
     categories = t.groupby("tool_id")["tool_category"].transform("nunique")
     log.add("tools", "category differs between versions", add_flag(t, categories > 1, "CATEGORY_DIFFERS_BY_VERSION"))
 
@@ -279,6 +331,7 @@ def clean_tools(bronze: pd.DataFrame, log: StepLog) -> tuple[pd.DataFrame, pd.Da
     if aliases["alias"].duplicated().any():
         raise ValueError("tools: one alias points at two different tool ids")
     log.add("tools", "alias names (tool_name differs from tool_id)", (aliases["alias"] != aliases["tool_id"]).sum())
+    log.references["tools"] = t
     return t, aliases.reset_index(drop=True), rejects
 
 
@@ -288,8 +341,18 @@ def clean_model_pricing(bronze: pd.DataFrame, log: StepLog) -> pd.DataFrame:
     p["quality_flags"] = ""
     p["effective_from"] = parse_iso_utc(p["effective_from"])
     p["effective_to"] = parse_iso_utc(p["effective_to"])
+    invalid_number = pd.Series(False, index=p.index)
     for column in ("input_price_per_1k", "output_price_per_1k"):
         p[column] = pd.to_numeric(p[column], errors="coerce")
+        invalid_number |= bronze[column].notna() & (p[column].isna() | ~np.isfinite(p[column]))
+
+    p = _reference_rows(p, bronze, ["model_id", "effective_from"], "model_pricing", log, {
+        "MALFORMED_TIMESTAMP": (p["effective_from"].isna() & bronze["effective_from"].notna())
+                               | (p["effective_to"].isna() & bronze["effective_to"].notna()),
+        "INVALID_NUMERIC_RANGE": p[["input_price_per_1k", "output_price_per_1k"]].lt(0).any(axis=1),
+        "SCHEMA_VIOLATION": invalid_number | p["currency"].ne("USD")
+                            | (p["effective_to"].notna() & p["effective_to"].le(p["effective_from"])),
+    })
 
     p = p.sort_values(["model_id", "effective_from"]).reset_index(drop=True)
     next_from = p.groupby("model_id")["effective_from"].shift(-1)
@@ -298,6 +361,7 @@ def clean_model_pricing(bronze: pd.DataFrame, log: StepLog) -> pd.DataFrame:
     log.add("model_pricing", "effective_to derived from the next price row", add_flag(p, derived, "EFFECTIVE_TO_DERIVED"))
     missing = p["input_price_per_1k"].isna() | p["output_price_per_1k"].isna()
     log.add("model_pricing", "price missing (kept null, not invented)", add_flag(p, missing, "MISSING_PRICE"))
+    log.references["model_pricing"] = p
     return p
 
 
@@ -312,6 +376,36 @@ def clean_policies(frames: dict[str, pd.DataFrame], log: StepLog) -> dict[str, p
     p["quality_flags"] = ""
     p["valid_from"] = parse_iso_utc(p["valid_from"])
     p["valid_to"] = parse_iso_utc(p["valid_to"])
+    p["policy_version"], invalid_version = parse_integer(p["policy_version"])
+    bad_numeric = invalid_version.copy()
+    bad_range = p["policy_version"].lt(1).fillna(False)
+    for column in ("max_egress_mb", "max_runtime_s", "max_memory_mb"):
+        if column == "max_egress_mb":
+            value = pd.to_numeric(p[column], errors="coerce")
+            invalid = p[column].notna() & (value.isna() | ~np.isfinite(value))
+        else:
+            value, invalid = parse_integer(p[column])
+        bad_numeric |= invalid
+        bad_range |= value.lt(0).fillna(False)
+        p[column] = value
+    ports = frames["policy_ports"]
+    port_values, invalid_port = parse_integer(ports["denied_port"])
+    invalid_port |= port_values.isna()
+    out_of_range = (~port_values.between(1, 65535)).fillna(False)
+    for invalid, target in ((invalid_port, bad_numeric), (out_of_range, bad_range)):
+        if "source_line" in ports:
+            target |= p["source_line"].isin(ports.loc[invalid, "source_line"])
+        else:
+            keys = pd.MultiIndex.from_frame(ports.loc[invalid, ["sandbox_profile_id", "policy_version"]])
+            target |= pd.MultiIndex.from_frame(p[["sandbox_profile_id", "policy_version"]]).isin(keys)
+    p = _reference_rows(p, frames["policies"], ["sandbox_profile_id", "policy_version"], "sandbox_policies", log, {
+        "MALFORMED_TIMESTAMP": p["valid_from"].isna()
+                               | (frames["policies"]["valid_to"].notna() & p["valid_to"].isna()),
+        "INVALID_NUMERIC_RANGE": bad_range,
+        "SCHEMA_VIOLATION": bad_numeric | (p["valid_to"].notna() & p["valid_to"].le(p["valid_from"])),
+    })
+    p = p.drop(columns="raw_policy", errors="ignore")
+    add_flag(p, ~p["escalation_allowed"].isin([True, False]), "INVALID_ESCALATION_ALLOWED")
     p = p.sort_values(["sandbox_profile_id", "policy_version"]).reset_index(drop=True)
 
     next_from = p.groupby("sandbox_profile_id")["valid_from"].shift(-1)
@@ -323,11 +417,17 @@ def clean_policies(frames: dict[str, pd.DataFrame], log: StepLog) -> dict[str, p
     p["egress_mode"] = np.where(p["has_network_block"], "allowlist", "deny_all")
     log.add("sandbox_policies", "no network block: no egress allowed", add_flag(p, ~p["has_network_block"], "NO_NETWORK_BLOCK"))
 
-    ports = frames["policy_ports"].copy()
-    ports["denied_port"] = ports["denied_port"].astype("int64")
-    return {"policies": p, "policy_tools": frames["policy_tools"].copy(),
-            "policy_egress": frames["policy_egress"].copy(), "policy_ports": ports,
-            "policy_fs": frames["policy_fs"].copy()}
+    children = {}
+    for name in POLICY_FRAMES[1:]:
+        child = frames[name].copy()
+        if "source_line" in child:
+            child = child.loc[child["source_line"].isin(p["source_line"])].drop(columns="source_line")
+        else:
+            keys = pd.MultiIndex.from_frame(p[["sandbox_profile_id", "policy_version"]])
+            child = child.loc[pd.MultiIndex.from_frame(child[["sandbox_profile_id", "policy_version"]]).isin(keys)]
+        children[name] = child.drop_duplicates().reset_index(drop=True)
+    children["policy_ports"]["denied_port"], _ = parse_integer(children["policy_ports"]["denied_port"])
+    return {"policies": p, **children}
 
 
 # =========================================================================================
@@ -379,7 +479,8 @@ def derive_missing_status(a: pd.DataFrame, error_class_status: dict) -> pd.Serie
 
 
 def clean_activity(bronze: pd.DataFrame, tenants: pd.DataFrame, agents: pd.DataFrame,
-                   tool_aliases: pd.DataFrame, log: StepLog) -> tuple[pd.DataFrame, pd.DataFrame]:
+                   tool_aliases: pd.DataFrame, log: StepLog, *, tools: pd.DataFrame | None = None,
+                   pricing: pd.DataFrame | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
     """agent_activity.parquet -> (accepted silver rows, rejects).
 
     Declared decisions (see the data dictionary):
@@ -396,6 +497,15 @@ def clean_activity(bronze: pd.DataFrame, tenants: pd.DataFrame, agents: pd.DataF
     src = "activity"
     a = bronze.copy()
     a["quality_flags"] = ""
+    tools = tools if tools is not None else log.references.get("tools")
+    pricing = pricing if pricing is not None else log.references.get("model_pricing")
+    if tools is None or pricing is None:
+        raise ValueError("clean_activity requires cleaned tools and pricing, explicitly or from the shared StepLog")
+    invalid_number = pd.Series(False, index=a.index)
+    for column in ("sequence_number", "latency_ms", "turn_index", "input_tokens", "output_tokens",
+                   "retry_number", "bytes_out"):
+        a[column], invalid = parse_integer(a[column])
+        invalid_number |= invalid
 
     # --- 1. Types: timestamps -> UTC ------------------------------------------------------
     a["event_time_utc"], a["event_time_format"] = parse_activity_timestamp(a["event_time"])
@@ -487,12 +597,19 @@ def clean_activity(bronze: pd.DataFrame, tenants: pd.DataFrame, agents: pd.DataF
 
     known_agent = pd.MultiIndex.from_frame(a[["agent_id", "release_version"]]).isin(
         pd.MultiIndex.from_frame(agents[["agent_id", "release_version"]]))
+    agent_windows = agents.set_index(["agent_id", "release_version"])[["valid_from", "valid_to"]]
+    windows = agent_windows.reindex(pd.MultiIndex.from_frame(a[["agent_id", "release_version"]]))
+    windows.index = a.index
+    outside_agent_window = pd.Series(known_agent, index=a.index) & (
+        windows["valid_from"].isna() | a["event_time_utc"].lt(windows["valid_from"])
+        | (windows["valid_to"].notna() & a["event_time_utc"].ge(windows["valid_to"])))
 
     # Required = filled on "all" rows in the Dataset Description (3.5), plus the fields that
     # identify what a turn or tool call used (model -> pricing FK, tool + version -> tools FK).
     required = ["event_id", "event_time", "ingest_time", "sequence_number", "event_type", "session_id",
                 "tenant_id", "agent_id", "release_version", "sandbox_instance_id", "status"]
-    missing = a[required].isna().any(axis=1)
+    missing = a[[c for c in required if c != "sequence_number"]].isna().any(axis=1)
+    missing |= bronze["sequence_number"].isna()
     missing |= turn & a["model_id"].isna()
     missing |= a["event_type"].eq("tool.call") & (a["tool_id"].isna() | a["tool_version"].isna())
 
@@ -501,6 +618,25 @@ def clean_activity(bronze: pd.DataFrame, tenants: pd.DataFrame, agents: pd.DataF
         ((allowed_status == "tool") & ~a["status"].isin(config.TOOL_STATUSES))
         | ((allowed_status == "lifecycle") & ~a["status"].isin(config.LIFECYCLE_STATUSES)))
 
+    tool = a["event_type"].eq("tool.call")
+    known_tool = pd.MultiIndex.from_frame(a[["tool_id", "tool_version"]]).isin(
+        pd.MultiIndex.from_frame(tools[["tool_id", "tool_version"]]))
+    bad_reference = (tool & a["tool_id"].notna() & a["tool_version"].notna() & ~known_tool)
+    bad_reference |= turn & a["model_id"].notna() & ~a["model_id"].isin(pricing["model_id"])
+    bad_enum = pd.Series(False, index=a.index)
+    for column, applies, allowed in [
+        ("content_source", turn, ["user", "system", "retrieved_web", "tool_output"]),
+        ("finish_reason", turn, ["stop", "length", "tool_call", "content_filter"]),
+        ("task_category", start, ["market_research", "ticket_triage", "report_generation", "data_query", "code_review", "incident_response"]),
+        ("error_class", tool, ["TIMEOUT", "AUTH_DENIED", "RATE_LIMIT", "POLICY_DENIED", "TARGET_UNREACHABLE", "INVALID_ARGS"]),
+    ]:
+        bad_enum |= applies & a[column].notna() & ~a[column].isin(allowed)
+    categories = {"retrieval", "database", "shell", "network", "filesystem", "messaging", "code_exec"}
+    bad_categories = a["expected_tool_categories"].dropna().str.split("|").map(
+        lambda values: bool(set(values) - categories))
+    bad_enum |= start & bad_categories.reindex(a.index, fill_value=False)
+    bad_enum |= turn & a.index.isin(off_enum)
+
     masks = {
         "DUPLICATE_EVENT_ID": duplicate,
         "UNKNOWN_AGENT_ID": pd.Series(~known_agent, index=a.index),
@@ -508,8 +644,10 @@ def clean_activity(bronze: pd.DataFrame, tenants: pd.DataFrame, agents: pd.DataF
         "MALFORMED_TIMESTAMP": a["event_time_utc"].isna() | a["ingest_time_utc"].isna(),
         "INVALID_EVENT_TYPE": ~a["event_type"].isin(config.EVENT_TYPES),
         "MISSING_REQUIRED_FIELD": missing,
-        "INVALID_NUMERIC_RANGE": a["sequence_number"].lt(1).fillna(False) | a["turn_index"].lt(0).fillna(False),
-        "SCHEMA_VIOLATION": bad_status & a["event_type"].isin(config.EVENT_TYPES),
+        "INVALID_NUMERIC_RANGE": a["sequence_number"].lt(1).fillna(False) | a["turn_index"].lt(0).fillna(False)
+                                 | a["bytes_out"].lt(0).fillna(False),
+        "SCHEMA_VIOLATION": invalid_number | bad_reference | bad_enum | outside_agent_window
+                            | (bad_status & a["event_type"].isin(config.EVENT_TYPES)),
     }
     # ORPHAN_EVENT depends on which session.start rows survive, so it is a second pass.
     pre = first_reason(masks, a.index)
@@ -533,9 +671,8 @@ def clean_network_flows(bronze: pd.DataFrame, accepted_sessions: pd.Series, log:
     f["flow_time_utc"] = parse_iso_utc(f["flow_time"])
     non_numeric = pd.Series(False, index=f.index)
     for column in ("dst_port", "bytes_sent", "bytes_received"):
-        value = pd.to_numeric(f[column], errors="coerce")
-        non_numeric |= f[column].notna() & value.isna()
-        f[column] = value.astype("Int64")
+        f[column], invalid = parse_integer(f[column])
+        non_numeric |= invalid
 
     log.add(src, "dst_host empty: raw-IP connection (flagged)", add_flag(f, f["dst_host"].isna(), "MISSING_DST_HOST"))
     log.add(src, "geo_country empty (flagged)", add_flag(f, f["geo_country"].isna(), "MISSING_GEO_COUNTRY"))
@@ -545,7 +682,7 @@ def clean_network_flows(bronze: pd.DataFrame, accepted_sessions: pd.Series, log:
         "DUPLICATE_EVENT_ID": f["flow_id"].duplicated(keep="first"),
         "MALFORMED_TIMESTAMP": f["flow_time_utc"].isna() & f["flow_time"].notna(),
         "ORPHAN_EVENT": f["session_id"].notna() & ~f["session_id"].isin(accepted_sessions),
-        "MISSING_REQUIRED_FIELD": f[required].isna().any(axis=1),
+        "MISSING_REQUIRED_FIELD": bronze[required].isna().any(axis=1),
         "INVALID_NUMERIC_RANGE": (~f["dst_port"].between(1, 65535)).fillna(False)
                                  | f["bytes_sent"].lt(0).fillna(False) | f["bytes_received"].lt(0).fillna(False),
         "SCHEMA_VIOLATION": non_numeric | (f["verdict"].notna() & ~f["verdict"].isin(config.FLOW_VERDICTS))
@@ -574,8 +711,8 @@ def clean_sandbox_audit(parsed: pd.DataFrame, unparsed: pd.DataFrame, accepted_s
     log.add(src, "policy_version missing (flagged)", add_flag(a, a["policy_version"].isna(), "MISSING_POLICY_VERSION"))
 
     a["event_time_utc"] = parse_audit_time(a["log_time"])
-    a["pid"] = pd.to_numeric(a["pid"], errors="coerce").astype("Int64")
-    a["policy_version"] = pd.to_numeric(a["policy_version"], errors="coerce").astype("Int64")
+    a["pid"], invalid_pid = parse_integer(a["pid"])
+    a["policy_version"], invalid_version = parse_integer(a["policy_version"])
     a.insert(0, "audit_id", "L" + a["source_line"].astype(str))
 
     masks = {
@@ -583,7 +720,9 @@ def clean_sandbox_audit(parsed: pd.DataFrame, unparsed: pd.DataFrame, accepted_s
         "MALFORMED_TIMESTAMP": a["event_time_utc"].isna(),
         "ORPHAN_EVENT": a["session_id"].notna() & ~a["session_id"].isin(accepted_sessions),
         "MISSING_REQUIRED_FIELD": a[["session_id", "decision", "action", "log_time"]].isna().any(axis=1),
-        "SCHEMA_VIOLATION": (a["decision"].notna() & ~a["decision"].isin(config.AUDIT_DECISIONS))
+        "INVALID_NUMERIC_RANGE": a["pid"].lt(1).fillna(False) | a["policy_version"].lt(1).fillna(False),
+        "SCHEMA_VIOLATION": invalid_pid | invalid_version
+                            | (a["decision"].notna() & ~a["decision"].isin(config.AUDIT_DECISIONS))
                             | (a["action"].notna() & ~a["action"].isin(config.AUDIT_ACTIONS)),
     }
     reason = first_reason(masks, a.index)
@@ -605,16 +744,16 @@ def clean_siem_alerts(bronze: pd.DataFrame, log: StepLog) -> tuple[pd.DataFrame,
     s["detected_at_utc"] = parse_iso_utc(s["detected_at"])
     for offset, n in s["detected_at_offset"].value_counts(dropna=False).items():
         log.add(src, f"detected_at offset {offset}", n)
-    port = pd.to_numeric(s["destination_port"], errors="coerce")
+    port, bad_port = parse_integer(s["destination_port"])
     confidence = pd.to_numeric(s["confidence"], errors="coerce")
-    non_numeric = (s["destination_port"].notna() & port.isna()) | (s["confidence"].notna() & confidence.isna())
-    s["destination_port"], s["confidence"] = port.astype("Int64"), confidence
+    non_numeric = bad_port | (s["confidence"].notna() & (confidence.isna() | ~np.isfinite(confidence)))
+    s["destination_port"], s["confidence"] = port, confidence
 
     required = ["alert_id", "detected_at", "source_ip", "destination_host", "destination_port"]
     masks = {
         "DUPLICATE_EVENT_ID": s["alert_id"].duplicated(keep="first"),
         "MALFORMED_TIMESTAMP": s["detected_at_utc"].isna() & s["detected_at"].notna(),
-        "MISSING_REQUIRED_FIELD": s[required].isna().any(axis=1),
+        "MISSING_REQUIRED_FIELD": bronze[required].isna().any(axis=1),
         "INVALID_NUMERIC_RANGE": (~s["confidence"].between(0, 1)).fillna(False) | (~s["destination_port"].between(1, 65535)).fillna(False),
         "SCHEMA_VIOLATION": non_numeric | (s["severity"].notna() & ~s["severity"].isin(config.SIEM_SEVERITIES)),
     }
@@ -635,12 +774,16 @@ def accepted_sessions(activity: pd.DataFrame) -> pd.Series:
 def reconcile(bronze: dict[str, pd.DataFrame], silver: dict[str, pd.DataFrame], rejects: pd.DataFrame) -> pd.DataFrame:
     """Per source file: received = accepted + rejected. Nothing may disappear."""
     received = {
+        "tenants.csv": len(bronze["tenants"]), "model_pricing.csv": len(bronze["model_pricing"]),
+        "sandbox_policies.json": len(bronze["policies"]),
         "agents.csv": len(bronze["agents"]), "tools.csv": len(bronze["tools"]),
         "agent_activity.parquet": len(bronze["activity"]), "network_flows.csv": len(bronze["network_flows"]),
         "sandbox_audit.log": len(bronze["sandbox_audit"]) + len(bronze["sandbox_audit_unparsed"]),
         "siem_alerts.json": len(bronze["siem_alerts"]),
     }
     accepted = {
+        "tenants.csv": len(silver["tenants"]), "model_pricing.csv": len(silver["model_pricing"]),
+        "sandbox_policies.json": len(silver["policies"]),
         "agents.csv": len(silver["agents"]), "tools.csv": len(silver["tools"]),
         "agent_activity.parquet": len(silver["activity"]), "network_flows.csv": len(silver["network_flows"]),
         "sandbox_audit.log": len(silver["sandbox_audit"]), "siem_alerts.json": len(silver["siem_alerts"]),
@@ -655,7 +798,9 @@ def reconcile(bronze: dict[str, pd.DataFrame], silver: dict[str, pd.DataFrame], 
 def finish(bronze: dict[str, pd.DataFrame], silver: dict[str, pd.DataFrame], rejects: list[pd.DataFrame],
            log: StepLog) -> dict[str, pd.DataFrame]:
     """Stack the per-source rejects into one table and add ``rejects``, ``log`` and ``reconciliation``."""
-    all_rejects = pd.concat([r for r in rejects if not r.empty], ignore_index=True)
+    parts = [r for r in [*rejects, *log.reference_rejects] if not r.empty]
+    all_rejects = (pd.concat(parts, ignore_index=True) if parts
+                   else pd.DataFrame(columns=REJECT_COLUMNS))
     all_rejects["source_line"] = all_rejects["source_line"].astype("int64")
     return {**silver, "rejects": all_rejects, "log": log.frame(),
             "reconciliation": reconcile(bronze, silver, all_rejects)}
@@ -675,7 +820,8 @@ def clean_all(bronze: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
     agents, agent_rejects = clean_agents(bronze["agents"], tenants, policies["policies"], pricing, log)
     tools, tool_aliases, tool_rejects = clean_tools(bronze["tools"], log)
 
-    activity, activity_rejects = clean_activity(bronze["activity"], tenants, agents, tool_aliases, log)
+    activity, activity_rejects = clean_activity(bronze["activity"], tenants, agents, tool_aliases, log,
+                                               tools=tools, pricing=pricing)
     sessions = accepted_sessions(activity)
     flows, flow_rejects = clean_network_flows(bronze["network_flows"], sessions, log)
     audit, audit_rejects = clean_sandbox_audit(bronze["sandbox_audit"], bronze["sandbox_audit_unparsed"], sessions, log)
@@ -701,10 +847,18 @@ def silver_checks(silver: dict[str, pd.DataFrame]) -> pd.Series:
         "activity: every agent version resolves": pd.MultiIndex.from_frame(act[["agent_id", "release_version"]]).isin(
             pd.MultiIndex.from_frame(silver["agents"][["agent_id", "release_version"]])).all(),
         "activity: every tenant resolves": act["tenant_id"].isin(silver["tenants"]["tenant_id"]).all(),
+        "activity: every tool version resolves": pd.MultiIndex.from_frame(
+            act.loc[act["event_type"].eq("tool.call"), ["tool_id", "tool_version"]]).isin(
+                pd.MultiIndex.from_frame(silver["tools"][["tool_id", "tool_version"]])).all(),
+        "activity: every turn model resolves": act.loc[act["event_type"].eq("llm.turn"), "model_id"].isin(
+            silver["model_pricing"]["model_id"]).all(),
         "activity: every non-start row has an accepted start": act["session_id"].isin(
             act.loc[act["event_type"].eq("session.start"), "session_id"]).all(),
-        "activity: no negative latency/tokens/retries": all((act[c].dropna() >= 0).all() for c in
-                                                             ["latency_ms", "input_tokens", "output_tokens", "retry_number"]),
+        "activity: no negative latency/tokens/retries/bytes": all((act[c].dropna() >= 0).all() for c in
+                                                             ["latency_ms", "input_tokens", "output_tokens", "retry_number", "bytes_out"]),
+        "tenants: tenant_id unique": silver["tenants"]["tenant_id"].is_unique,
+        "pricing: natural key unique": not silver["model_pricing"].duplicated(["model_id", "effective_from"]).any(),
+        "policies: natural key unique": not silver["policies"].duplicated(["sandbox_profile_id", "policy_version"]).any(),
         "agents: (agent_id, release_version) unique": not silver["agents"].duplicated(["agent_id", "release_version"]).any(),
         "tools: (tool_id, tool_version) unique": not silver["tools"].duplicated(["tool_id", "tool_version"]).any(),
         "flows: flow_id unique, time in UTC": silver["network_flows"]["flow_id"].is_unique
