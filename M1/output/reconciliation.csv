@@ -1,0 +1,10 @@
+source_file,received,accepted,rejected,ok,rejected %
+tenants.csv,6,6,0,True,0.0
+model_pricing.csv,5,5,0,True,0.0
+sandbox_policies.json,10,10,0,True,0.0
+agents.csv,22,21,1,True,4.545
+tools.csv,18,17,1,True,5.556
+agent_activity.parquet,937752,927053,10699,True,1.141
+network_flows.csv,42392,42308,84,True,0.198
+sandbox_audit.log,184005,183477,528,True,0.287
+siem_alerts.json,3754,3754,0,True,0.0
