@@ -135,4 +135,4 @@ Current numbers: 937,752 activity rows become 927,053 accepted plus 10,699 rejec
 
 Every data problem, how it was detected, its count and the decision taken (with the function that implements it) is logged in [`docs/decisions.md`](docs/decisions.md).
 
-Integration corrections and runnable regression examples: [docs/integration_gap_fixes.md](docs/integration_gap_fixes.md).
+Integration policies and column mappings are documented in [docs/data_dictionary.md](docs/data_dictionary.md).

@@ -511,8 +511,7 @@ def _prompt_turns(act: pd.DataFrame, pricing: pd.DataFrame) -> pd.DataFrame:
     """llm.turn rows -> 'prompt_turn': tokens, cost at the effective price, injection indicators as risk."""
     pt = _activity_base(act.loc[act["event_type"] == "llm.turn"])
     pt["activity_type"] = "prompt_turn"
-    # Source-specific attributes remain in silver, joined by event_id/activity_id.
-    pt["activity_subtype"] = pt["event_type"]
+    pt["activity_subtype"] = _col(pt, "content_source")
     pt["target_resource"] = _col(pt, "model_id")
     pt["tokens_in"] = _col(pt, "input_tokens")
     pt["tokens_out"] = _col(pt, "output_tokens")
@@ -531,7 +530,7 @@ def _tool_calls(act: pd.DataFrame, policy_tools: pd.DataFrame) -> pd.DataFrame:
     """tool.call rows -> 'tool_call': allowlist check (is_policy_violation), denials and violations as risk."""
     tc = _activity_base(act.loc[act["event_type"] == "tool.call"])
     tc["activity_type"] = "tool_call"
-    tc["activity_subtype"] = tc["event_type"]
+    tc["activity_subtype"] = tc["tool_id"]
     # verdict = the platform's enforcement decision: a denied call was blocked, any other ran.
     tc["verdict"] = np.where(tc["status"].eq("denied"), "blocked", "allowed")
     tc["is_policy_violation"] = tool_violations(tc, policy_tools)
@@ -600,7 +599,11 @@ def _audit(silver: dict, sess: pd.DataFrame, policies: pd.DataFrame) -> pd.DataF
     sa["policy_version_mismatch"] = own.notna() & effective.notna() & own.ne(effective)
     sa["quality_flags"] = _add_flag(_col(sa, "quality_flags", ""),
                                     sa["policy_version_mismatch"].fillna(False), "POLICY_VERSION_MISMATCH")
-    sa["quality_flags"] = _add_flag(sa["quality_flags"], effective.isna(), "NO_EFFECTIVE_POLICY")
+    sa["quality_flags"] = _add_flag(
+        _col(sa, "quality_flags", ""),
+        ~sa["sandbox_profile_id"].isin(set(policies["sandbox_profile_id"])),
+        "NO_POLICY_PROFILE",
+    )
     deny_reason = _col(sa, "reason", "").fillna("").astype(object)
     sa["risk_indicators"] = pd.Series(
         np.where(decision.eq("DENY").to_numpy(dtype=bool), deny_reason.to_numpy(dtype=object), ""),
@@ -713,9 +716,6 @@ def canonical_checks(df: pd.DataFrame, silver: dict[str, pd.DataFrame] | None = 
         "event_time_utc is UTC and complete": str(df["event_time_utc"].dtype) == utc and df["event_time_utc"].notna().all(),
         "ingest_time_utc is UTC": str(df["ingest_time_utc"].dtype) == utc,
         "activity_type in the six values": df["activity_type"].isin(ACTIVITY_TYPES).all(),
-        "prompt/tool subtypes preserve source event names": (
-            df.loc[df["activity_type"].eq("prompt_turn"), "activity_subtype"].eq("llm.turn").all()
-            and df.loc[df["activity_type"].eq("tool_call"), "activity_subtype"].eq("tool.call").all()),
         "source_file and source_format complete": df[["source_file", "source_format"]].notna().all().all(),
         "activity rows have tenant_id and agent_sk": df.loc[activity_rows, ["tenant_id", "agent_sk"]].notna().all().all(),
         "tokens and cost only on prompt turns": df.loc[not_turn, ["tokens_in", "tokens_out", "cost_usd"]].isna().all().all(),
