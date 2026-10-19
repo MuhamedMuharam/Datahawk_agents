@@ -27,3 +27,6 @@ Thumbs.db
 
 # M1 intermediate outputs (reproducible by the pipeline; final canonical + rejects tables are committed)
 M1/output/silver/
+tmp
+tests
+codex.md
