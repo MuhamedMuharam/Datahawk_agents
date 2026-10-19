@@ -9,9 +9,7 @@ __pycache__/
 # Secrets and local config
 .env
 
-# Raw data pack (identical for every team; see README "Data")
-kestrel-telemetry-pack-v1/
-kestrel-telemetry-pack-v1.zip
+# Raw data (the pack kestrel-telemetry-pack-v1/ is committed, see README "Data")
 data/raw/
 
 # Docker / database state

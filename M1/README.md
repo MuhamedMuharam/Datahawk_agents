@@ -39,9 +39,11 @@ M1/
     read.py                 phase 1-2: loaders, Parquet schema check, syslog regex, profile()
     clean.py                phase 3: reference data, timestamps -> UTC, dedup, entity
                             resolution, repairs + quality flags, rejection engine
-    integrate.py            phase 4 (interface only for now)
-    metrics.py              phase 5 (interface only for now)
-    run.py                  end to end: read -> clean -> write output/ -> load Postgres
+    integrate.py            phase 4: canonical activity table, policy join, egress check,
+                            SIEM <-> network_flows correlation, canonical checks
+    metrics.py              phase 5: metrics 1, 2, 8, 9 and the metrics.md report
+    run.py                  end to end: read -> clean -> integrate -> metrics -> write output/
+                            -> load Postgres
   notebooks/
     01_profile.ipynb
     02_pipeline_walkthrough.ipynb
@@ -49,15 +51,15 @@ M1/
   docs/                     decisions.md (data-quality findings), data_dictionary.md, metrics.md
 ```
 
-## Before anything: the data
+## The data
 
-The raw pack is not in git. Unzip `kestrel-telemetry-pack-v1.zip` into the **repository root**, so that this path exists:
+The raw pack is committed in the **repository root**, so after cloning this path already exists and there is nothing to unzip:
 
 ```
 Datahawk_agents/kestrel-telemetry-pack-v1/agent_activity.parquet
 ```
 
-(Elsewhere is fine too: set `KESTREL_DATA_HOST_DIR` in `M1/.env` for Docker, or `KESTREL_DATA_DIR` for local runs.)
+Both Docker and local runs read it from there by default. (To point at a copy elsewhere, set `KESTREL_DATA_HOST_DIR` in `M1/.env` for Docker, or `KESTREL_DATA_DIR` for local runs.)
 
 ## Settings: `M1/.env`
 
@@ -77,7 +79,7 @@ From `M1/`:
 docker compose up --build
 ```
 
-This builds the pipeline image, starts PostgreSQL and Adminer, and runs the pipeline once (about a minute). The pipeline writes `output/` and loads every silver table plus `fact_rejected_record` into Postgres, then exits; Postgres and Adminer keep running. Stop with `Ctrl+C`, and `docker compose down -v` to start again from an empty database.
+This builds the pipeline image, starts PostgreSQL and Adminer, and runs the pipeline once (about a minute). The pipeline writes `output/` and `docs/metrics.md`, loads every silver table plus `canonical_activity` and `fact_rejected_record` into Postgres, then exits; Postgres and Adminer keep running. Stop with `Ctrl+C`, and `docker compose down -v` to start again from an empty database.
 
 | Service | Where | Login |
 |---|---|---|
@@ -113,14 +115,16 @@ python -m kestrel_clean.run --no-db
 
 Drop `--no-db` to also load Postgres (start it first with `docker compose up -d postgres adminer`).
 
-## What the pipeline produces so far
+## What the pipeline produces
 
 | Output | Content |
 |---|---|
+| `output/canonical_activity.parquet` | the canonical activity table: accepted activity, network flows, sandbox audit and SIEM alerts in one schema (columns in `docs/data_dictionary.md`) |
 | `output/silver/*.parquet` | cleaned tables: activity, network_flows, sandbox_audit, siem_alerts, tenants, agents (Type-2 with `agent_sk`), tools, tool_aliases, model_pricing, policies + child tables |
 | `output/rejected_records.parquet` | every rejected record: `source_file`, `source_line`, `record_id`, one `reason` from the closed enum, `raw_payload` |
 | `output/reconciliation.csv` | per source: received = accepted + rejected |
 | `output/clean_log.csv` | rows changed by every cleaning step |
+| `docs/metrics.md` | metrics 1, 2, 8 and 9 with the policy behind each number |
 
 Current numbers: 937,752 activity rows become 927,053 accepted plus 10,699 rejected. Across all sources, 11,313 records are rejected, and every source reconciles exactly.
 

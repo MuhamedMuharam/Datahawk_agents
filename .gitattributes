@@ -1,0 +1,3 @@
+# Keep the raw pack byte-for-byte as shipped (CRLF line endings) on every OS:
+# no line-ending conversion, so every clone reads exactly the same input.
+kestrel-telemetry-pack-v1/** -text

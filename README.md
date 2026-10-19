@@ -2,7 +2,7 @@
 
 Team Datahawk's semester project for Data Engineering (Winter 2026): **Kestrel, rogue-agent detection in a multi-tenant agent platform**. We build the data platform that ingests, cleans, correlates and serves Kestrel's telemetry so that rogue agent behaviour becomes detectable.
 
-Start here: [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md) explains the project, the milestones, and every data problem we found while profiling the pack.
+Start here: [M1/README.md](M1/README.md) explains how to run Milestone 1 and where to start reading; [M1/docs/decisions.md](M1/docs/decisions.md) lists every data problem we found in the pack and how we handled it.
 
 ## Repository layout
 
@@ -15,7 +15,7 @@ Start here: [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md) explains the pr
 
 ## Data
 
-The raw pack `kestrel-telemetry-pack-v1` (about 80 MB, identical for every team) is **not committed**. Unzip `kestrel-telemetry-pack-v1.zip` from the course page into the repository root so you have:
+The raw pack `kestrel-telemetry-pack-v1` (about 80 MB, the unzipped course pack) is **committed** in the repository root, so a clean clone has everything the pipeline needs, with no unzip step:
 
 ```
 Datahawk_agents/
@@ -25,7 +25,7 @@ Datahawk_agents/
     ...
 ```
 
-The folder is git-ignored.
+The pipeline only reads it; nothing writes into this folder.
 
 ## Local setup
 

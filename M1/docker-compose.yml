@@ -38,6 +38,7 @@ services:
     volumes:
       - ${KESTREL_DATA_HOST_DIR:-../kestrel-telemetry-pack-v1}:/data/raw:ro   # the unzipped pack, read-only
       - ./output:/app/output
+      - ./docs:/app/docs   # run.py writes metrics.md here
     depends_on:
       postgres:
         condition: service_healthy
