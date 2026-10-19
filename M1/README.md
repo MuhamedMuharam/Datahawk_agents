@@ -122,9 +122,6 @@ Drop `--no-db` to also load Postgres (start it first with `docker compose up -d 
 | `output/canonical_activity.parquet` | the canonical activity table: accepted activity, network flows, sandbox audit and SIEM alerts in one schema (columns in `docs/data_dictionary.md`) |
 | `output/silver/*.parquet` | cleaned tables: activity, network_flows, sandbox_audit, siem_alerts, tenants, agents (Type-2 with `agent_sk`), tools, tool_aliases, model_pricing, policies + child tables |
 | `output/rejected_records.parquet` | every rejected record: `source_file`, `source_line`, `record_id`, one `reason` from the closed enum, `raw_payload` |
-| `output/siem_correlation.parquet` | one correlation summary per alert, including chosen flow/session and candidate IDs |
-| `output/siem_correlation_candidates.parquet` | every candidate alert-flow pair, times, session and selected flag |
-| `output/audit_policy_evidence.parquet` | logged versus effective policy version per audit decision |
 | `output/reconciliation.csv` | per source: received = accepted + rejected |
 | `output/clean_log.csv` | rows changed by every cleaning step |
 | `docs/metrics.md` | metrics 1, 2, 8 and 9 with the policy behind each number |
