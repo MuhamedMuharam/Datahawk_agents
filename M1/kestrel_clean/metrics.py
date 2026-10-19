@@ -19,6 +19,8 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from . import config
+
 LATE_S = 10                                   # spec: late = lateness > 10 s
 TERMINAL_TYPES = ("session.end", "session.error")
 PCTS = (0.50, 0.95)
@@ -179,7 +181,8 @@ def siem_status(canonical: pd.DataFrame) -> pd.Series:
 
 
 def metric_8b_correlation_coverage(canonical: pd.DataFrame,
-                                   before_s: float = 60, after_s: float = 5) -> dict:
+                                   before_s: float = config.SIEM_WINDOW_BEFORE_S,
+                                   after_s: float = config.SIEM_WINDOW_AFTER_S) -> dict:
     status = siem_status(canonical)
     c = status.value_counts()
     total = len(status)

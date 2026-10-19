@@ -33,6 +33,7 @@ def write_outputs(
     silver: dict[str, pd.DataFrame],
     canonical: pd.DataFrame,                                    # NEW
     output_dir: Path = config.OUTPUT_DIR,
+    *, integration_tables: dict[str, pd.DataFrame] | None = None,
 ) -> None:
     silver_dir = output_dir / "silver"
     silver_dir.mkdir(parents=True, exist_ok=True)
@@ -42,6 +43,9 @@ def write_outputs(
     silver["rejects"].to_parquet(output_dir / "rejected_records.parquet", index=False)
     silver["log"].to_csv(output_dir / "clean_log.csv", index=False)
     silver["reconciliation"].to_csv(output_dir / "reconciliation.csv", index_label="source_file")
+    for name in integrate.EVIDENCE_TABLES:
+        if integration_tables is not None:
+            integration_tables[name].to_parquet(output_dir / f"{name}.parquet", index=False)
 
 
 def _none_if_missing(value):
@@ -66,11 +70,14 @@ def load_postgres(
     silver: dict[str, pd.DataFrame],
     canonical: pd.DataFrame,                                    # NEW
     database_url: str = config.DATABASE_URL,
+    *, integration_tables: dict[str, pd.DataFrame] | None = None,
 ) -> None:
     engine = create_engine(database_url)
     tables = {f"silver_{name}": silver[name] for name in SILVER_TABLES}
     tables["fact_rejected_record"] = silver["rejects"]
     tables["canonical_activity"] = canonical                    # NEW
+    if integration_tables is not None:
+        tables.update({name: integration_tables[name] for name in integrate.EVIDENCE_TABLES})
     for table, frame in tables.items():
         frame.to_sql(table, engine, if_exists="replace", index=False, method=_copy_insert, chunksize=50_000)
     with engine.connect() as conn:
@@ -112,8 +119,9 @@ def main(argv: list[str] | None = None) -> dict[str, pd.DataFrame]:
     print(silver["reconciliation"].to_string(), flush=True)
 
     # Phase 4: canonical activity table
-    canonical = integrate.build_canonical(silver)
-    canonical_checks = integrate.canonical_checks(canonical, silver)
+    integration_tables = integrate.build_integration(silver)
+    canonical = integration_tables["canonical_activity"]
+    canonical_checks = integrate.canonical_checks(canonical, silver, integration_tables)
     if not canonical_checks.all():
         raise SystemExit(f"canonical checks failed:\n{canonical_checks[~canonical_checks]}")
     _say(f"canonical: {len(canonical):,} rows", started)
@@ -125,10 +133,10 @@ def main(argv: list[str] | None = None) -> dict[str, pd.DataFrame]:
         print(key, {k: v for k, v in results[key]["values"].items() if not hasattr(v, "shape") and v is not None}, flush=True)
     print("9a_rejected_rate overall:", round(results["9a_rejected_rate"]["values"]["overall_rate"], 4), flush=True)
 
-    write_outputs(silver, canonical)
+    write_outputs(silver, canonical, integration_tables=integration_tables)
     _say(f"wrote {config.OUTPUT_DIR}", started)
     if not args.no_db:
-        load_postgres(silver, canonical)
+        load_postgres(silver, canonical, integration_tables=integration_tables)
         _say("loaded Postgres", started)
     return silver
 

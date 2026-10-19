@@ -6,8 +6,8 @@ correlates SIEM alerts, computes risk indicators and costs, and assembles the ta
 Decisions implemented here (write them into docs/data_dictionary.md):
   * agent_sk / sandbox profile: resolved from the row's own (agent_id, release_version).
   * Policy version: the version whose [effective_from, effective_to) holds event_time_utc.
-    Overlaps were already resolved in clean_policies. Audit rows keep the log's own
-    policy_version and fall back to the window join only where the log has none.
+    Overlaps were already resolved in clean_policies. Audit log versions are retained
+    as evidence and disagreements with the effective version are flagged.
   * is_policy_violation is only evaluated for tool calls and network_flows rows. It is <NA> on
     every other row, and <NA> where the agent has no policy (NO_POLICY_PROFILE).
   * cost_usd only on prompt turns, null when a token count or a price is null (NO_PRICE).
@@ -31,7 +31,7 @@ except ImportError:  # imported outside the package
     _cfg = None
 
 SIEM_BEFORE_S = getattr(_cfg, "SIEM_WINDOW_BEFORE_S", 60)
-SIEM_AFTER_S = getattr(_cfg, "SIEM_WINDOW_AFTER_S", 5)
+SIEM_AFTER_S = getattr(_cfg, "SIEM_WINDOW_AFTER_S", 60)
 
 ACTIVITY_TYPES = [
     "lifecycle",
@@ -41,6 +41,8 @@ ACTIVITY_TYPES = [
     "sandbox_decision",
     "siem_alert",
 ]
+
+EVIDENCE_TABLES = ["siem_correlation", "siem_correlation_candidates", "audit_policy_evidence"]
 
 CANONICAL_COLUMNS = [
     "activity_id",
@@ -329,6 +331,16 @@ def correlate_siem(
     before_s: float = SIEM_BEFORE_S,
     after_s: float = SIEM_AFTER_S,
 ) -> pd.DataFrame:
+    """Correlation summary, preserving the original DataFrame API for notebooks."""
+    return correlate_siem_with_evidence(alerts, network_flows, before_s, after_s)[0]
+
+
+def correlate_siem_with_evidence(
+    alerts: pd.DataFrame,
+    network_flows: pd.DataFrame,
+    before_s: float = SIEM_BEFORE_S,
+    after_s: float = SIEM_AFTER_S,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Match each alert to network_flows rows on (src_ip, dst_ip, dst_port) whose flow_time_utc
     is in [alert - before_s, alert + after_s].
 
@@ -340,9 +352,18 @@ def correlate_siem(
     n_candidates, matched_flow_id (nearest network_flows row), matched_session_id,
     delta_s (alert - flow time), candidate_flow_ids (pipe-separated, all candidates).
     `network_flows` should be the accepted (silver) network_flows.
-    cloud-ids alerts (source 10.44.* or source_system == cloud-ids) come from outside Kestrel
-    and are never matched.
+    Returns (summary, candidate evidence). External classification depends on observed
+    source IP membership, not a hardcoded source-system or IP-range rule.
     """
+    if before_s < 0 or after_s < 0:
+        raise ValueError("SIEM time tolerances must be nonnegative")
+    evidence = pd.DataFrame({
+        "alert_id": pd.Series(dtype="object"), "flow_id": pd.Series(dtype="object"),
+        "session_id": pd.Series(dtype="object"),
+        "alert_time_utc": pd.Series(dtype="datetime64[ns, UTC]"),
+        "flow_time_utc": pd.Series(dtype="datetime64[ns, UTC]"),
+        "delta_s": pd.Series(dtype="float64"), "selected": pd.Series(dtype="bool"),
+    })
     res = alerts.copy()
     res["match_status"] = "unmatched"
     res["n_candidates"] = 0
@@ -382,11 +403,11 @@ def correlate_siem(
     # Every (alert, network_flows row) pair with the same address triple, then the time window.
     j = a.merge(f, on=["src_ip", "dst_ip", "dst_port"], how="inner")
     if j.empty:
-        return res
+        return res, evidence
     j["delta_s"] = (j["alert_t"] - j["flow_t"]).dt.total_seconds()
     j = j[(j["delta_s"] <= before_s) & (j["delta_s"] >= -after_s)]
     if j.empty:
-        return res
+        return res, evidence
     # Per alert: nearest candidate first, then count candidates and list them.
     j["abs_d"] = j["delta_s"].abs()
     j = j.sort_values(["_i", "abs_d", "flow_id"])
@@ -403,14 +424,23 @@ def correlate_siem(
     res.loc[idx, "matched_session_id"] = nearest.loc[pos, "matched_session_id"].to_numpy()
     res.loc[idx, "delta_s"] = nearest.loc[pos, "delta_s"].to_numpy()
     res.loc[idx, "candidate_flow_ids"] = cands.loc[pos].to_numpy()
-    return res
+    evidence = pd.DataFrame({
+        "alert_id": res["alert_id"].iloc[j["_i"].to_numpy()].to_numpy(),
+        "flow_id": j["flow_id"].to_numpy(),
+        "session_id": j["matched_session_id"].to_numpy(),
+        "alert_time_utc": j["alert_t"].array,
+        "flow_time_utc": j["flow_t"].array,
+        "delta_s": j["delta_s"].to_numpy(),
+        "selected": ~j["_i"].duplicated().to_numpy(),
+    })
+    return res, evidence
 
 
 def siem_sensitivity(
     alerts: pd.DataFrame,
     network_flows: pd.DataFrame,
     windows=(5, 30, 60, 120, 600),
-    symmetric: bool = False,
+    symmetric: bool = True,
     after_s: float = SIEM_AFTER_S,
 ) -> pd.DataFrame:
     """Counts per match_status for several window sizes (the table that justifies N)."""
@@ -426,17 +456,22 @@ def siem_sensitivity(
 
 
 def _prepare_activity(activity: pd.DataFrame, agents: pd.DataFrame, policies: pd.DataFrame) -> pd.DataFrame:
-    """Attach agent_sk, sandbox profile and policy_version_applied; flag rows with no policy."""
-    act = activity.drop(columns=[c for c in ("agent_sk", "sandbox_profile_id") if c in activity.columns])
+    """Resolve the explicit agent/version only inside its Type-2 validity window."""
+    act = activity.drop(columns=[c for c in ("agent_sk", "sandbox_profile_id", "valid_from", "valid_to") if c in activity.columns])
     act = act.merge(
-        agents[["agent_id", "release_version", "agent_sk", "sandbox_profile_id"]].drop_duplicates(
-            ["agent_id", "release_version"]
-        ),
+        agents[["agent_id", "release_version", "agent_sk", "sandbox_profile_id", "valid_from", "valid_to"]],
         on=["agent_id", "release_version"],
         how="left",
+        validate="many_to_one",
     )
     act["event_time_utc"] = _ns(act["event_time_utc"])
     act["ingest_time_utc"] = _ns(act["ingest_time_utc"])
+    invalid = (act["agent_sk"].isna() | act["valid_from"].isna()
+               | act["event_time_utc"].lt(act["valid_from"])
+               | (act["valid_to"].notna() & act["event_time_utc"].ge(act["valid_to"])))
+    if invalid.any():
+        raise ValueError(f"{int(invalid.sum())} activity records have no valid agent version at event time; "
+                         "run cleaning to retain them as rejects")
     if "lateness_s" not in act.columns:
         act["lateness_s"] = (act["ingest_time_utc"] - act["event_time_utc"]).dt.total_seconds()
     act["policy_version_applied"] = _effective_version(act["sandbox_profile_id"], act["event_time_utc"], policies)
@@ -476,10 +511,8 @@ def _prompt_turns(act: pd.DataFrame, pricing: pd.DataFrame) -> pd.DataFrame:
     """llm.turn rows -> 'prompt_turn': tokens, cost at the effective price, injection indicators as risk."""
     pt = _activity_base(act.loc[act["event_type"] == "llm.turn"])
     pt["activity_type"] = "prompt_turn"
-    # Where the newest content in the turn's context came from (user, system, retrieved_web,
-    # tool_output): indirect injection arrives through retrieved_web / tool_output.
-    # (finish_reason is 'tool_call' on every turn, so it would say nothing here.)
-    pt["activity_subtype"] = _col(pt, "content_source")
+    # Source-specific attributes remain in silver, joined by event_id/activity_id.
+    pt["activity_subtype"] = pt["event_type"]
     pt["target_resource"] = _col(pt, "model_id")
     pt["tokens_in"] = _col(pt, "input_tokens")
     pt["tokens_out"] = _col(pt, "output_tokens")
@@ -498,7 +531,7 @@ def _tool_calls(act: pd.DataFrame, policy_tools: pd.DataFrame) -> pd.DataFrame:
     """tool.call rows -> 'tool_call': allowlist check (is_policy_violation), denials and violations as risk."""
     tc = _activity_base(act.loc[act["event_type"] == "tool.call"])
     tc["activity_type"] = "tool_call"
-    tc["activity_subtype"] = tc["tool_id"]
+    tc["activity_subtype"] = tc["event_type"]
     # verdict = the platform's enforcement decision: a denied call was blocked, any other ran.
     tc["verdict"] = np.where(tc["status"].eq("denied"), "blocked", "allowed")
     tc["is_policy_violation"] = tool_violations(tc, policy_tools)
@@ -546,7 +579,7 @@ def _network_flows(silver: dict, sess: pd.DataFrame, policies: pd.DataFrame) -> 
 
 
 def _audit(silver: dict, sess: pd.DataFrame, policies: pd.DataFrame) -> pd.DataFrame:
-    """sandbox_audit rows -> 'sandbox_decision': keys from the session, the log's own policy version, DENY reason as risk."""
+    """Audit rows use the effective policy; preserve the logged version as evidence."""
     sa = silver["sandbox_audit"].copy()
     for c in ("tenant_id", "agent_sk", "task_id", "sandbox_profile_id"):
         sa[c] = sa["session_id"].map(sess[c])
@@ -560,10 +593,14 @@ def _audit(silver: dict, sess: pd.DataFrame, policies: pd.DataFrame) -> pd.DataF
     sa["status"] = decision.str.lower()
     sa["verdict"] = decision
     sa["target_resource"] = _col(sa, "target")
-    # The log states which policy version it applied; use the window join only where it is missing.
     own = pd.to_numeric(_col(sa, "policy_version"), errors="coerce").astype("Int64")
-    fallback = _effective_version(sa["sandbox_profile_id"], sa["event_time_utc"], policies)
-    sa["policy_version_applied"] = own.fillna(fallback)
+    effective = _effective_version(sa["sandbox_profile_id"], sa["event_time_utc"], policies)
+    sa["policy_version_logged"] = own
+    sa["policy_version_applied"] = effective
+    sa["policy_version_mismatch"] = own.notna() & effective.notna() & own.ne(effective)
+    sa["quality_flags"] = _add_flag(_col(sa, "quality_flags", ""),
+                                    sa["policy_version_mismatch"].fillna(False), "POLICY_VERSION_MISMATCH")
+    sa["quality_flags"] = _add_flag(sa["quality_flags"], effective.isna(), "NO_EFFECTIVE_POLICY")
     deny_reason = _col(sa, "reason", "").fillna("").astype(object)
     sa["risk_indicators"] = pd.Series(
         np.where(decision.eq("DENY").to_numpy(dtype=bool), deny_reason.to_numpy(dtype=object), ""),
@@ -573,9 +610,10 @@ def _audit(silver: dict, sess: pd.DataFrame, policies: pd.DataFrame) -> pd.DataF
     return sa
 
 
-def _siem(silver: dict, sess: pd.DataFrame, network_flows: pd.DataFrame) -> pd.DataFrame:
+def _siem(silver: dict, sess: pd.DataFrame, network_flows: pd.DataFrame,
+          correlation: pd.DataFrame | None = None) -> pd.DataFrame:
     """siem_alerts rows -> 'siem_alert': linked to a session through the matched network_flows row."""
-    corr = correlate_siem(silver["siem_alerts"], network_flows)
+    corr = correlation if correlation is not None else correlate_siem(silver["siem_alerts"], network_flows)
     si = corr.copy()
     si["activity_id"] = "siem:" + si["alert_id"]
     si["source_file"] = "siem_alerts.json"
@@ -608,6 +646,11 @@ def _siem(silver: dict, sess: pd.DataFrame, network_flows: pd.DataFrame) -> pd.D
 
 
 def build_canonical(silver: dict[str, pd.DataFrame]) -> pd.DataFrame:
+    """Compatibility API: return only the canonical table."""
+    return build_integration(silver)["canonical_activity"]
+
+
+def build_integration(silver: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
     """Map the six activity types into CANONICAL_COLUMNS and stack them.
 
     1. activity rows get agent_sk, sandbox profile and policy_version_applied (_prepare_activity)
@@ -629,19 +672,34 @@ def build_canonical(silver: dict[str, pd.DataFrame]) -> pd.DataFrame:
         _prompt_turns(act, silver["model_pricing"]),
         _tool_calls(act, silver["policy_tools"]),
     ]
+    audit_evidence = pd.DataFrame(columns=[
+        "activity_id", "audit_id", "source_file", "source_line", "session_id", "event_time_utc",
+        "sandbox_profile_id", "policy_version_logged", "policy_version_applied",
+        "policy_version_mismatch", "quality_flags",
+    ])
     if "network_flows" in silver and not silver["network_flows"].empty:
         frames.append(_network_flows(silver, sess, policies))
     if "sandbox_audit" in silver and not silver["sandbox_audit"].empty:
-        frames.append(_audit(silver, sess, policies))
+        audit = _audit(silver, sess, policies)
+        audit_evidence = audit[list(audit_evidence.columns)].copy()
+        frames.append(audit)
+    alerts = silver.get("siem_alerts", pd.DataFrame(columns=[
+        "alert_id", "source_ip", "destination_host", "destination_port", "detected_at_utc"]))
+    network_flows = silver.get("network_flows", pd.DataFrame(columns=[
+        "flow_id", "session_id", "src_ip", "dst_ip", "dst_port", "flow_time_utc"]))
+    correlation, candidates = correlate_siem_with_evidence(alerts, network_flows)
+    correlation["activity_id"] = "siem:" + correlation["alert_id"]
     if "siem_alerts" in silver and not silver["siem_alerts"].empty:
-        network_flows = silver["network_flows"] if "network_flows" in silver else silver["siem_alerts"].iloc[0:0]
-        frames.append(_siem(silver, sess, network_flows))
+        frames.append(_siem(silver, sess, network_flows, correlation))
 
     canonical = pd.concat([_shape(f) for f in frames], ignore_index=True)
-    return canonical[CANONICAL_COLUMNS]
+    return {"canonical_activity": canonical[CANONICAL_COLUMNS],
+            "siem_correlation": correlation, "siem_correlation_candidates": candidates,
+            "audit_policy_evidence": audit_evidence}
 
 
-def canonical_checks(df: pd.DataFrame, silver: dict[str, pd.DataFrame] | None = None) -> pd.Series:
+def canonical_checks(df: pd.DataFrame, silver: dict[str, pd.DataFrame] | None = None,
+                     evidence: dict[str, pd.DataFrame] | None = None) -> pd.Series:
     """Promises the canonical table makes. Every entry must be True.
 
     With `silver`, also checks that every accepted silver row became exactly one canonical row.
@@ -655,6 +713,9 @@ def canonical_checks(df: pd.DataFrame, silver: dict[str, pd.DataFrame] | None = 
         "event_time_utc is UTC and complete": str(df["event_time_utc"].dtype) == utc and df["event_time_utc"].notna().all(),
         "ingest_time_utc is UTC": str(df["ingest_time_utc"].dtype) == utc,
         "activity_type in the six values": df["activity_type"].isin(ACTIVITY_TYPES).all(),
+        "prompt/tool subtypes preserve source event names": (
+            df.loc[df["activity_type"].eq("prompt_turn"), "activity_subtype"].eq("llm.turn").all()
+            and df.loc[df["activity_type"].eq("tool_call"), "activity_subtype"].eq("tool.call").all()),
         "source_file and source_format complete": df[["source_file", "source_format"]].notna().all().all(),
         "activity rows have tenant_id and agent_sk": df.loc[activity_rows, ["tenant_id", "agent_sk"]].notna().all().all(),
         "tokens and cost only on prompt turns": df.loc[not_turn, ["tokens_in", "tokens_out", "cost_usd"]].isna().all().all(),
@@ -665,4 +726,25 @@ def canonical_checks(df: pd.DataFrame, silver: dict[str, pd.DataFrame] | None = 
     if silver is not None:
         expected = sum(len(silver[k]) for k in ("activity", "network_flows", "sandbox_audit", "siem_alerts") if k in silver)
         checks["one canonical row per accepted silver row"] = len(df) == expected
+        agents = silver["agents"].set_index("agent_sk")
+        valid_from = df["agent_sk"].map(agents["valid_from"])
+        valid_to = df["agent_sk"].map(agents["valid_to"])
+        resolved = df["agent_sk"].notna()
+        valid = valid_from.notna() & df["event_time_utc"].ge(valid_from) & (
+            valid_to.isna() | df["event_time_utc"].lt(valid_to))
+        checks["resolved agent keys valid at event time"] = valid.loc[resolved].all()
+    if evidence is not None:
+        summary, candidates = evidence["siem_correlation"], evidence["siem_correlation_candidates"]
+        counts = candidates.groupby("alert_id").size()
+        checks["one correlation summary per alert"] = (summary["alert_id"].is_unique
+            and len(summary) == len(df.loc[df["activity_type"].eq("siem_alert")]))
+        checks["all candidate evidence retained"] = (
+            summary["alert_id"].map(counts).fillna(0).eq(summary["n_candidates"]).all()
+            and len(candidates) == summary["n_candidates"].sum())
+        selected = candidates.loc[candidates["selected"]]
+        checks["one selected candidate per correlated alert"] = (
+            selected["alert_id"].is_unique
+            and len(selected) == summary["n_candidates"].gt(0).sum())
+        checks["one audit evidence row per decision"] = (
+            len(evidence["audit_policy_evidence"]) == df["activity_type"].eq("sandbox_decision").sum())
     return pd.Series({k: bool(v) for k, v in checks.items()})

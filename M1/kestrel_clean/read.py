@@ -135,6 +135,7 @@ def read_policies(data_dir: Path | None = None) -> dict[str, pd.DataFrame]:
         resources = policy.get("resources") or {}
         header.append({
             "source_file": source, "source_line": position, **key,
+            "raw_policy": json.dumps(policy, ensure_ascii=False),
             "valid_from": policy.get("valid_from"), "valid_to": policy.get("valid_to"),
             "has_network_block": network is not None,
             "max_egress_mb": (network or {}).get("max_egress_mb"),
@@ -142,19 +143,20 @@ def read_policies(data_dir: Path | None = None) -> dict[str, pd.DataFrame]:
             "max_memory_mb": resources.get("max_memory_mb"),
             "escalation_allowed": policy.get("escalation_allowed"),
         })
-        tools += [{**key, "tool_id": t} for t in policy.get("allowed_tools") or []]
-        egress += [{**key, "egress_pattern": h} for h in (network or {}).get("egress_allowlist") or []]
-        ports += [{**key, "denied_port": p} for p in (network or {}).get("denied_ports") or []]
+        child_key = {**key, "source_line": position}
+        tools += [{**child_key, "tool_id": t} for t in policy.get("allowed_tools") or []]
+        egress += [{**child_key, "egress_pattern": h} for h in (network or {}).get("egress_allowlist") or []]
+        ports += [{**child_key, "denied_port": p} for p in (network or {}).get("denied_ports") or []]
         filesystem = policy.get("filesystem") or {}
         for scope in ("read", "write"):
-            fs += [{**key, "scope": scope, "path": p} for p in filesystem.get(f"{scope}_scope") or []]
+            fs += [{**child_key, "scope": scope, "path": p} for p in filesystem.get(f"{scope}_scope") or []]
 
     return {
         "policies": pd.DataFrame(header),
-        "policy_tools": pd.DataFrame(tools, columns=["sandbox_profile_id", "policy_version", "tool_id"]),
-        "policy_egress": pd.DataFrame(egress, columns=["sandbox_profile_id", "policy_version", "egress_pattern"]),
-        "policy_ports": pd.DataFrame(ports, columns=["sandbox_profile_id", "policy_version", "denied_port"]),
-        "policy_fs": pd.DataFrame(fs, columns=["sandbox_profile_id", "policy_version", "scope", "path"]),
+        "policy_tools": pd.DataFrame(tools, columns=["sandbox_profile_id", "policy_version", "source_line", "tool_id"]),
+        "policy_egress": pd.DataFrame(egress, columns=["sandbox_profile_id", "policy_version", "source_line", "egress_pattern"]),
+        "policy_ports": pd.DataFrame(ports, columns=["sandbox_profile_id", "policy_version", "source_line", "denied_port"]),
+        "policy_fs": pd.DataFrame(fs, columns=["sandbox_profile_id", "policy_version", "source_line", "scope", "path"]),
     }
 
 
