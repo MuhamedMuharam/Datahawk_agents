@@ -1,0 +1,12 @@
+# Keep planned folders, ignore reproducible runtime output.
+/output/*
+!/output/.gitkeep
+!/output/parquet/
+!/output/quarantine/
+!/output/catalog/
+/output/parquet/*
+!/output/parquet/.gitkeep
+/output/quarantine/*
+!/output/quarantine/.gitkeep
+/output/catalog/*
+!/output/catalog/.gitkeep

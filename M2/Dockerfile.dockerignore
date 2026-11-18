@@ -1,0 +1,16 @@
+# Build context is the repository root. Never send .env, raw data or Git history.
+**
+!M1/
+!M1/requirements.txt
+!M1/kestrel_clean/
+!M1/kestrel_clean/*.py
+!M2/
+!M2/requirements.txt
+!M2/kestrel_m2/
+!M2/kestrel_m2/**
+!M2/tests/
+!M2/tests/*.py
+!M2/fixtures/
+!M2/fixtures/**
+**/__pycache__/
+**/*.pyc

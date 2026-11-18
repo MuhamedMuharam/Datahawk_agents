@@ -1,0 +1,71 @@
+"""M2 interfaces shared by all tracks; environment overrides M2/.env."""
+import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+from sqlalchemy.engine import URL
+
+M2_DIR = Path(__file__).resolve().parents[1]
+REPO_DIR = M2_DIR.parent
+load_dotenv(M2_DIR / ".env", override=False)
+
+def _path(name: str, default: Path) -> Path:
+    value = Path(os.environ.get(name, default))
+    return value if value.is_absolute() else (M2_DIR / value).resolve()
+
+
+DATA_DIR = _path("KESTREL_DATA_DIR", REPO_DIR / "kestrel-telemetry-pack-v1")
+OUTPUT_DIR = _path("KESTREL_OUTPUT_DIR", M2_DIR / "output")
+M1_CANONICAL_PATH = _path("M1_CANONICAL_PATH", REPO_DIR / "M1/output/canonical_activity.parquet")
+BOOTSTRAP_CANONICAL_PATH = OUTPUT_DIR / "m1/canonical_activity.parquet"
+PARQUET_ACTIVITY_DIR = OUTPUT_DIR / "parquet/activity"
+QUARANTINE_DIR = OUTPUT_DIR / "quarantine"
+CATALOG_DIR = OUTPUT_DIR / "catalog"
+PARTITION_COLUMN = "event_date"
+
+DATABASE_URL = os.environ.get("DATABASE_URL") or URL.create(
+    "postgresql+psycopg",
+    username=os.environ.get("POSTGRES_USER", "kestrel"),
+    password=os.environ.get("POSTGRES_PASSWORD", "kestrel"),
+    host=os.environ.get("POSTGRES_HOST", "localhost"),
+    port=int(os.environ.get("POSTGRES_PORT", "5434")),
+    database=os.environ.get("POSTGRES_DB", "kestrel_m2"),
+).render_as_string(hide_password=False)
+
+KAFKA_BOOTSTRAP = os.environ.get("KAFKA_BOOTSTRAP", "localhost:9092")
+RAW_TOPIC = os.environ.get("KAFKA_RAW_TOPIC", "kestrel.agent.events")
+CURATED_TOPIC = os.environ.get("KAFKA_CURATED_TOPIC", "kestrel.agent.events.curated")
+REJECTED_TOPIC = os.environ.get("KAFKA_REJECTED_TOPIC", "kestrel.agent.events.rejected")
+TOPICS = (RAW_TOPIC, CURATED_TOPIC, REJECTED_TOPIC)
+KAFKA_PARTITIONS = 3
+KAFKA_KEY = "session_id"
+CONSUMER_GROUP = os.environ.get("KAFKA_CONSUMER_GROUP", "datahawk-consumer")
+SPARK_REMOTE = os.environ.get("SPARK_REMOTE", "sc://localhost:15002")
+ANALYTICS_PREFIX = "analytics_"
+
+# Natural keys are the conflict targets for Phase 2; never use M1's replace load.
+TABLE_KEYS = {
+    "dim_source_file": ("path", "sha256"),
+    "dim_tenant": ("tenant_id",),
+    "dim_agent": ("agent_id", "release_version"),
+    "dim_tool": ("tool_id", "tool_version"),
+    "dim_policy": ("sandbox_profile_id", "policy_version"),
+    "dim_date": ("date_key",),
+    "dim_time": ("time_key",),
+    "fact_session": ("session_id",),
+    "fact_prompt_turn": ("event_id",),
+    "fact_tool_call": ("event_id",),
+    "fact_network_flow": ("flow_id",),
+    "fact_sandbox_decision": ("source_file_id", "source_line"),
+    "fact_siem_alert": ("alert_id",),
+    "fact_rejected_record": ("source_file_id", "source_line", "record_id"),
+    "agent_daily_behaviour": ("date_key", "agent_id", "release_version"),
+    "tenant_risk_metrics": ("date_key", "tenant_id"),
+    "policy_violation_metrics": ("date_key", "sandbox_profile_id", "policy_version"),
+    "data_quality_metrics": ("date_key", "source_file_id", "event_type"),
+}
+
+# Resolve M2 settings before importing M1, whose config loads its own optional .env.
+from kestrel_clean.integrate import CANONICAL_COLUMNS
+
+CURATED_COLUMNS = (*CANONICAL_COLUMNS, "event_date")

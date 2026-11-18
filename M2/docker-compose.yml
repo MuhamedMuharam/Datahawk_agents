@@ -1,0 +1,151 @@
+name: kestrel-m2
+
+x-python: &python
+  image: kestrel-m2-python:local
+  pull_policy: never
+  environment: &environment
+    KESTREL_DATA_DIR: /data/raw
+    KESTREL_OUTPUT_DIR: /app/M2/output
+    M1_CANONICAL_PATH: /data/m1/canonical_activity.parquet
+    POSTGRES_HOST: postgres
+    POSTGRES_PORT: 5432
+    POSTGRES_USER: ${POSTGRES_USER:-kestrel}
+    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-kestrel}
+    POSTGRES_DB: ${POSTGRES_DB:-kestrel_m2}
+    KAFKA_BOOTSTRAP: kafka:19092
+    KAFKA_RAW_TOPIC: ${KAFKA_RAW_TOPIC:-kestrel.agent.events}
+    KAFKA_CURATED_TOPIC: ${KAFKA_CURATED_TOPIC:-kestrel.agent.events.curated}
+    KAFKA_REJECTED_TOPIC: ${KAFKA_REJECTED_TOPIC:-kestrel.agent.events.rejected}
+    KAFKA_CONSUMER_GROUP: ${KAFKA_CONSUMER_GROUP:-datahawk-consumer}
+    SPARK_REMOTE: sc://spark:15002
+  volumes:
+    - ${KESTREL_DATA_HOST_DIR:-../kestrel-telemetry-pack-v1}:/data/raw:ro
+    - ../M1/output:/data/m1:ro
+    - ./output:/app/M2/output
+  restart: "no"
+
+services:
+  postgres:
+    image: postgres:17.11
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-kestrel}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-kestrel}
+      POSTGRES_DB: ${POSTGRES_DB:-kestrel_m2}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5434}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  adminer:
+    image: adminer:5.5.1
+    ports:
+      - "127.0.0.1:${ADMINER_PORT:-8081}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  kafka:
+    image: apache/kafka:4.4.0
+    ports:
+      - "127.0.0.1:${KAFKA_PORT:-9092}:9092"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_LISTENERS: INTERNAL://:19092,EXTERNAL://:9092,CONTROLLER://:29093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:19092,EXTERNAL://localhost:${KAFKA_PORT:-9092}
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:29093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+    volumes:
+      - kafkadata:/var/lib/kafka/data
+    healthcheck:
+      test: [CMD-SHELL, "/opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --list >/dev/null"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 20s
+
+  kafka-init:
+    image: apache/kafka:4.4.0
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      RAW_TOPIC: ${KAFKA_RAW_TOPIC:-kestrel.agent.events}
+      CURATED_TOPIC: ${KAFKA_CURATED_TOPIC:-kestrel.agent.events.curated}
+      REJECTED_TOPIC: ${KAFKA_REJECTED_TOPIC:-kestrel.agent.events.rejected}
+    entrypoint: [/bin/bash, -ec]
+    command:
+      - |
+        for topic in "$${RAW_TOPIC}" "$${CURATED_TOPIC}" "$${REJECTED_TOPIC}"; do
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists --topic "$$topic" --partitions 3 --replication-factor 1
+        done
+    restart: "no"
+
+  spark:
+    build: ./spark
+    ports:
+      - "127.0.0.1:${SPARK_CONNECT_PORT:-15002}:15002"
+      - "127.0.0.1:${SPARK_UI_PORT:-4040}:4040"
+    volumes:
+      - ../M1/output:/data/m1:ro
+      - ./output:/app/M2/output
+    healthcheck:
+      test: [CMD-SHELL, "bash -c 'echo > /dev/tcp/127.0.0.1/15002'"]
+      interval: 10s
+      timeout: 3s
+      retries: 30
+      start_period: 30s
+
+  pipeline:
+    <<: *python
+    pull_policy: build
+    build:
+      context: ..
+      dockerfile: M2/Dockerfile
+    command: [python, -m, kestrel_m2.run_batch]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  producer:
+    <<: *python
+    command: [python, -m, kestrel_m2.streaming.setup]
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+
+  consumer:
+    <<: *python
+    command: [python, -m, kestrel_m2.streaming.setup]
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      pipeline:
+        condition: service_completed_successfully
+
+  analytics:
+    <<: *python
+    command: [python, -m, kestrel_m2.run_analytics]
+    depends_on:
+      spark:
+        condition: service_healthy
+      pipeline:
+        condition: service_completed_successfully
+
+volumes:
+  pgdata:
+  kafkadata:
