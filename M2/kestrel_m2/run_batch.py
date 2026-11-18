@@ -1,4 +1,4 @@
-"""Lab 4 contracts -> M1 cleaning -> validated canonical output -> empty warehouse DDL."""
+"""Lab 4 contracts -> M1 cleaning -> Lab 5 warehouse and SQL aggregates."""
 import argparse
 import json
 from pathlib import Path
@@ -72,25 +72,30 @@ def main():
     report_dir = (config.OUTPUT_DIR / 'contract_demos' / args.check_fixture.stem
                   if args.check_fixture else config.OUTPUT_DIR)
     quarantine_dir = report_dir / 'quarantine'
+    stage = 'contracts'
     report_dir.mkdir(parents=True, exist_ok=True)
     try:
         if args.check_fixture:
             print(f'Fixture passed: {check_fixture(args.check_fixture, quarantine_dir)} accepted rows')
             return
-        run_contracts()
+        silver, canonical = run_contracts()
         if not args.no_db:
+            from .warehouse.load import load_warehouse, publish_report
+            stage = 'warehouse'
+            quarantine_dir = report_dir / 'warehouse_quarantine'
             engine = create_engine(config.DATABASE_URL)
             try:
                 with engine.begin() as connection:
-                    for ddl in sorted((Path(__file__).parent / 'warehouse/ddl').glob('*.sql')):
-                        connection.exec_driver_sql(ddl.read_text())
+                    report, catalogue = load_warehouse(connection, silver, canonical)
             finally:
                 engine.dispose()
-            print('Warehouse DDL applied; fact/dimension data loading belongs to Phase 2.')
+            publish_report(report, catalogue)
+            print('Warehouse committed: all 21 tables validated and loaded.')
     except PipelineHalted as error:
         write_quarantine(error.rejects, quarantine_dir)
-        error.failures.to_csv(report_dir / 'contract_failures.csv', index=False)
-        (report_dir / 'contracts_report.json').write_text(json.dumps({
+        failure_file = 'contract_failures.csv' if stage == 'contracts' else 'warehouse_failures.csv'
+        error.failures.to_csv(report_dir / failure_file, index=False)
+        (report_dir / f'{stage}_report.json').write_text(json.dumps({
             'status': 'halted', 'message': str(error), 'quarantined': len(error.rejects)}, indent=2) + '\n')
         parser.exit(2, f'HALTED: {error}\n')
 

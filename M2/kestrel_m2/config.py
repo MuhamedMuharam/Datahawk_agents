@@ -65,6 +65,13 @@ TABLE_KEYS = {
     "data_quality_metrics": ("date_key", "source_file_id", "event_type"),
 }
 
+BRIDGE_KEYS = {
+    'bridge_policy_tool': ('sandbox_profile_id', 'policy_version', 'tool_id'),
+    'bridge_policy_egress': ('sandbox_profile_id', 'policy_version', 'host'),
+    'bridge_policy_denied_port': ('sandbox_profile_id', 'policy_version', 'port'),
+}
+WAREHOUSE_KEYS = {**TABLE_KEYS, **BRIDGE_KEYS}
+
 # Resolve M2 settings before importing M1, whose config loads its own optional .env.
 from kestrel_clean.integrate import CANONICAL_COLUMNS
 

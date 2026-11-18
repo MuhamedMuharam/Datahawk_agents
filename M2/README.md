@@ -1,13 +1,15 @@
 # M2: Contracts, warehouse, storage, Kafka and Spark
 
-Phases 0 and 1 are implemented: the shared stack and Lab 4 contracts. Start with
+Phases 0–2 are implemented: the shared stack, Lab 4 contracts and Lab 5 warehouse. Start with
 [notebooks/01_contracts_demo.ipynb](notebooks/01_contracts_demo.ipynb) for the
 record door, real-data run, quarantine and deliberately halted batches.
 [docs/contracts.md](docs/contracts.md) explains the rules and measured results;
 [docs/data_dictionary.md](docs/data_dictionary.md) records the M2 policies.
-Verification results are in [docs/phase1_checks.md](docs/phase1_checks.md).
+Continue with [notebooks/02_warehouse.ipynb](notebooks/02_warehouse.ipynb) for modeling, policy time travel and replay checks.
+[docs/model.md](docs/model.md) describes the 21 warehouse tables; verification is in
+[docs/phase2_checks.md](docs/phase2_checks.md).
 
-## Run the stack and contracts
+## Run the stack and warehouse
 
 From `M2/`, with Docker Desktop running:
 
@@ -27,7 +29,8 @@ These one-shot setup jobs must exit; they are not long-running workers yet.
 
 The pipeline validates raw records with Pydantic, calls M1's cleaners with Pandera
 gates between zones, verifies canonical integration, writes validated output,
-and then applies the warehouse DDL. It always validates the raw pack; an existing
+and then validates and loads all 21 warehouse tables in one PostgreSQL transaction.
+It always validates the raw pack; an existing
 canonical file cannot bypass the contracts. Current results: **1,154,989 canonical
 rows and 12,916 rejected records**, with every source reconciled.
 
@@ -55,7 +58,9 @@ Stop with `docker compose down`; the warehouse and Kafka logs remain in named
 volumes. `docker compose down -v` also deletes those M2 volumes and their data.
 DDL runs on each pipeline startup, not only on first database initialization.
 `CREATE TABLE IF NOT EXISTS` preserves rows; later schema changes need explicit
-migrations. Phase 0 does not call M1's destructive `if_exists="replace"` loader.
+migrations. M2 uses COPY staging and natural-key upserts, preserving stable agent/source keys.
+Aggregate date partitions are replaced atomically. M2 does not call M1's
+`if_exists="replace"` loader.
 
 ## Layout and ownership
 
@@ -66,8 +71,8 @@ migrations. Phase 0 does not call M1's destructive `if_exists="replace"` loader.
 | `kestrel_m2/config.py` | Paths, topics, natural keys and shared constants | All |
 | `kestrel_m2/contracts/` | Pydantic record door, Pandera schemas, one-reason quarantine and batch gates | T1 |
 | `kestrel_m2/streaming/` | Topic check now; producer, consumer, state and windows in Phase 5 | T1 |
-| `kestrel_m2/warehouse/ddl/` | Agreed table names, keys and references | T2 |
-| `kestrel_m2/catalog/` | Source catalogue and DuckDB policy flattening in Phase 3 | T2 |
+| `kestrel_m2/warehouse/` | Additive DDL, dimensions, facts, COPY/upserts and SQL aggregates | T2 |
+| `kestrel_m2/catalog/` | Source metadata catalogue implemented; DuckDB flattening in Phase 3 | T2 |
 | `kestrel_m2/storage/` | Partitioned Parquet and benchmarks in Phase 4 | T3 |
 | `kestrel_m2/analytics/sql/` | Spark analyses and metrics in Phase 6 | T3 |
 | `tests/`, `fixtures/broken/`, `notebooks/` | Checks and later demonstrations | Per track |
@@ -135,7 +140,10 @@ dependent Compose jobs; older successful artifacts are not deleted.
 
 The stricter tool finish-time rule quarantines 1,603 rows M1 previously kept and
 flagged. Carry this documented population change into later metric comparisons.
-Warehouse data loading, Kafka processing and Spark analyses remain later phases.
+Phase 2 writes `output/warehouse_report.json` (table counts and ordered full-row
+checksums) and `output/catalog/source_catalog.parquet`. Failed warehouse contracts
+write `warehouse_failures.csv` and `warehouse_quarantine/` and roll back database
+writes. Kafka processing and Spark analyses remain later phases.
 
 For the PostgreSQL integration check, start PostgreSQL first, then run:
 
@@ -145,8 +153,27 @@ docker compose run --rm pipeline python -m unittest discover -s /app/M2/tests -p
 ```
 
 The integration check applies DDL twice, checks every natural key and the rejection
-enum, and verifies that existing rows survive. The full data-load run-twice test
-belongs to Phase 2.
+enum, and verifies that existing rows survive. Run the full Phase 2 integration
+script explicitly (ordinary unit discovery remains DB-free):
+
+```bash
+# From the repository root, with PostgreSQL running:
+PYTHONPATH=M1:M2 M2/.venv/bin/python M2/tests/test_idempotency.py
+# Or from M2/, using the built image:
+docker compose run --rm --no-deps pipeline python /app/M2/tests/test_idempotency.py
+```
+
+This validates the raw pack, runs the entire warehouse load twice, checks all 21
+counts/checksums and pandas/source reconciliations, tests stable keys and rollback,
+and rolls back its disposable schema. To populate the normal warehouse locally:
+
+```bash
+PYTHONPATH=M1:M2 M2/.venv/bin/python -m kestrel_m2.run_batch
+```
+
+The catalogue includes metadata for the hold-out stream and labels without using
+them in facts or scoring. Phase 2 replay assumes the same immutable telemetry pack;
+use a separate database for a different pack. DuckDB flattening is Phase 3.
 
 Historical Phase 0 checks are in [docs/phase0_checks.md](docs/phase0_checks.md);
 their pre-contract row counts are superseded by the Phase 1 results above.

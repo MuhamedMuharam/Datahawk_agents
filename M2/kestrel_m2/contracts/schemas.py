@@ -231,6 +231,26 @@ WAREHOUSE_REQUIRED = {'dim_source_file': 'source_file_id path sha256 format size
  'policy_violation_metrics': 'date_key sandbox_profile_id policy_version tool_call_count violation_count',
  'data_quality_metrics': 'date_key source_file_id event_type received_count rejected_count late_count'}
 
+WAREHOUSE_MEASURES = {
+    'fact_session': {'str': 'terminal_event_id task_category',
+                     'Int64': 'start_sequence_number terminal_sequence_number',
+                     'UTC': 'start_ingest_time_utc terminal_ingest_time_utc',
+                     'int64': 'event_count llm_turn_count late_event_count', 'bool': 'trace_complete'},
+    'fact_prompt_turn': {'int64': 'sequence_number', 'UTC': 'ingest_time_utc',
+                         'float64': 'lateness_s', 'bool': 'is_late'},
+    'fact_tool_call': {'int64': 'sequence_number', 'UTC': 'ingest_time_utc',
+                       'float64': 'lateness_s', 'bool': 'is_late'},
+    'fact_network_flow': {'str': 'src_ip'},
+    'fact_siem_alert': {'str': 'source_ip destination_host', 'Int64': 'destination_port'},
+    'agent_daily_behaviour': {'int64': 'tool_call_count known_policy_tool_call_count network_flow_count egress_violation_count'},
+    'policy_violation_metrics': {'int64': 'network_flow_count egress_violation_count'},
+}
+for table, groups in WAREHOUSE_MEASURES.items():
+    for dtype, names in groups.items():
+        WAREHOUSE_LAYOUT[table][dtype] = (WAREHOUSE_LAYOUT[table].get(dtype, '') + ' ' + names).strip()
+        if dtype in ('int64', 'bool'):
+            WAREHOUSE_REQUIRED[table] += ' ' + names
+
 KEYS = {
     'tenants': ['tenant_id'], 'agents': ['agent_id', 'release_version'],
     'tools': ['tool_id', 'tool_version'], 'model_pricing': ['model_id', 'effective_from'],
@@ -378,13 +398,7 @@ def _session_order(frame):
 def warehouse_schema(name, dimensions=None):
     """Phase 2 hook: validate the complete declared frame immediately before loading."""
     refs = dimensions or {}
-    keys = config.TABLE_KEYS.get(name)
-    if keys is None:
-        keys = {
-            'bridge_policy_tool': ('sandbox_profile_id','policy_version','tool_id'),
-            'bridge_policy_egress': ('sandbox_profile_id','policy_version','host'),
-            'bridge_policy_denied_port': ('sandbox_profile_id','policy_version','port'),
-        }[name]
+    keys = config.WAREHOUSE_KEYS[name]
     columns = _columns(WAREHOUSE_LAYOUT[name], set(WAREHOUSE_REQUIRED[name].split()))
     checks = []
     for cols, table in [(['tenant_id'],'dim_tenant'), (['agent_sk'],'dim_agent'),
@@ -423,15 +437,20 @@ def warehouse_schema(name, dimensions=None):
     for column in ('duration_s','tokens_in','tokens_out','cost_usd','retry_number',
                    'size_bytes','row_count','session_count','violation_count','tool_call_count',
                    'received_count','rejected_count','late_count','violating_session_count',
-                   'tool_attempts','max_egress_mb','max_runtime_s','max_memory_mb'):
+                   'tool_attempts','max_egress_mb','max_runtime_s','max_memory_mb',
+                   'event_count','llm_turn_count','late_event_count',
+                   'known_policy_tool_call_count','network_flow_count','egress_violation_count'):
         if column in columns:
             columns[column].checks.append(pa.Check.ge(0))
     for column, low, high in [('month',1,12), ('day',1,31), ('hour',0,23), ('minute',0,59),
-                              ('port',0,65535), ('dst_port',0,65535)]:
+                              ('port',0,65535), ('dst_port',0,65535), ('destination_port',0,65535)]:
         if column in columns:
             columns[column].checks.append(pa.Check.in_range(low, high))
     if 'source_line' in columns:
         columns['source_line'].checks.append(pa.Check.ge(1))
+    for column in ('sequence_number','start_sequence_number','terminal_sequence_number'):
+        if column in columns:
+            columns[column].checks.append(pa.Check.ge(1))
     if name == 'dim_source_file':
         columns['sha256'].checks.append(pa.Check.str_matches(r'^[0-9a-f]{64}$'))
         columns['source_file_id'].unique = True
