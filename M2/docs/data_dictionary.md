@@ -1,57 +1,111 @@
-# M2 data dictionary: additions through Phase 2
+# M2 data dictionary
 
-M1's field definitions and source conventions remain in
-[the M1 dictionary](../../M1/docs/data_dictionary.md). This document records M2
-changes rather than duplicating them.
+Every warehouse table with its grain, key and columns, and every M2 choice with its
+justification. The table definitions are in
+[`kestrel_m2/warehouse/schema.sql`](../kestrel_m2/warehouse/schema.sql); M1's field definitions
+and cleaning rules are in [the M1 data dictionary](../../M1/docs/data_dictionary.md); every
+decision is in [decisions.md](decisions.md).
 
-| Area | M2 policy |
+## 1 · Conventions (true for every table)
+
+| Topic | Rule | Why |
+|---|---|---|
+| Time | every timestamp is UTC; M1's source-specific parsers convert each file's format | one clock for all joins |
+| Identifiers | source ids stay the original strings (`ag_004`, `tl_web_fetch`); categorical codes are never stored | the brief: stable source identifiers survive into the warehouse |
+| Surrogate keys | only `agent_sk` and `source_file_id`, assigned by PostgreSQL once per natural key and never changed | a replay or a reordered input keeps the same keys |
+| Missing values | unknown is `NULL`, never 0: tokens, prices, retries, a policy violation whose policy is unknown | a 0 would change sums and rates |
+| Lists | PostgreSQL `text[]`, except the three policy lists, which are tables (see `dim_policy`) | one value per list, no string parsing; a list that is joined on needs its own rows |
+| Unknown date | `date_key = 0` (date 1900-01-01) with `time_key` null, for records whose time could not be read | a fact keeps its date foreign key |
+| Late event | `ingest_time − event_time > 10 s` (`is_late`, `lateness_s`); late events are accepted, not rejected | dataset convention |
+| Duplicates | same `event_id`: the copy with the earliest `ingest_time` is kept, the others rejected as `DUPLICATE_EVENT_ID` | dataset convention |
+| Lineage | every fact has `source_file_id` + `source_line` (+ `source_record_id`) pointing at the raw file and line | the brief: a pointer back to the raw source survives |
+
+**Context columns on every fact:** `session_id`, `tenant_id` (canonical tenant), `agent_id`,
+`release_version`, `agent_sk`, `sandbox_profile_id`, `policy_version_applied` (the policy version
+in force at the fact's own `event_time_utc`, null if the agent's profile has no policy),
+`date_key`, `time_key`, `event_time_utc`, `source_file_id`, `source_record_id`, `source_line`.
+
+## 2 · Dimensions
+
+| Table | One row per | Key | Columns and notes |
+|---|---|---|---|
+| `dim_tenant` | tenant | `tenant_id` | name, industry, plan tier, region, onboarded_at, is_active. `tn_004` is an alias of `tn_003` (M1) and is not a row |
+| `dim_agent` | agent **version** | `(agent_id, release_version)`, surrogate `agent_sk` | name, type, model, tenant, sandbox profile, owner, autonomy level, max tool calls per session, launch date, deprecated; `valid_from`/`valid_to` = when this version was running (M1's Type 2 windows) |
+| `dim_tool` | tool version | `(tool_id, tool_version)` | name, category, risk tier, requires approval, owner |
+| `dim_policy` | policy **version** | `(sandbox_profile_id, policy_version)` | `valid_from`/`valid_to` as written in the source; `effective_from`/`effective_to` = M1's resolved, non-overlapping window (end exclusive), used by every join. They differ for `sp_research_std` v2: written to end on 1 Feb, but v3 starts on 25 Jan. Also has_network_block (false = no egress at all), egress limit, runtime and memory limits, escalation allowed, file-system read/write scopes |
+| `policy_allowed_tool` | allowed tool in a policy version | policy key + `tool_id` | the policy's `allowed_tools` list as rows; a tool call is a violation when its tool has no row for the policy version applied |
+| `policy_egress_host` | allowed host in a policy version | policy key + `host` | the `egress_allowlist` as rows, for the egress-violation rate; may be a wildcard (`*.public-data.example`), matched with `LIKE`, not `=` |
+| `policy_denied_port` | denied port in a policy version | policy key + `port` | the `denied_ports` list as rows (22, 23, 445, 3389, …) |
+| `dim_date` | day | `date_key` (yyyymmdd) | date, year, month, day, `month_name`, `day_name`, `is_weekend` (Friday and Saturday). Every day from 31 Jan to 1 Apr 2026 and of any event outside it (the pack starts 30 Jan 23:59:28 UTC), plus `0` = unknown (names `unknown`) |
+| `dim_time` | minute of the day | `time_key` (hhmm) | hour, minute, `hour_band` (00-05, 06-11, 12-17, 18-23) for the Spark analyses |
+| `dim_source_file` | version of a raw file of the pack | `(path, sha256)`, surrogate `source_file_id` | the source-file catalogue: path, format, size, row count, SHA-256, `is_duplicate` (same bytes as an earlier file), first `ingested_at`. 11 rows. A changed file gets a new row; every fact points here |
+
+## 3 · Facts
+
+| Table | One row per | Key | Measures and notes |
+|---|---|---|---|
+| `fact_session` | session (from its `session.start`) | `session_id` | task, task category, expected tool categories; `started_at`, `finished_at` (earliest terminal event), `duration_s` (null if no terminal event), `terminal_status`; counts of events, LLM turns, tool attempts (retries included), late events; `trace_complete` = ≥1 turn and no gap in sequence numbers (terminal status is a separate column) |
+| `fact_prompt_turn` | `llm.turn` | `event_id` | turn index, model, tokens in/out (null = unknown), `cost_usd` at the price effective at turn time, latency, finish reason, injection indicators (`text[]`), content source, stated goal, lateness |
+| `fact_tool_call` | `tool.call` attempt | `event_id` | tool + version, status, error class, retry number, target, `finished_at_utc`, latency, bytes out, `is_policy_violation` (tool not in the policy version in force; null if the policy is unknown), lateness |
+| `fact_network_flow` | flow | `flow_id` | source IP, destination host/IP/port, verdict, `is_egress_violation` |
+| `fact_sandbox_decision` | audit line | `(source_file_id, source_line)` | action, decision (ALLOW/DENY), target. The log has no id, so the line is the key |
+| `fact_siem_alert` | alert | `alert_id` | severity, technique, source IP, destination; `flow_id`/`session_id` of the matched flow (null if unmatched), `match_status` (M1's correlation window) |
+| `fact_rejected_record` | rejected record | `(source_file_id, source_line, record_id)` | `reason` (enum), `raw_payload` (JSONB, the record as it arrived), event type, and whatever context could be read. `record_id` is `''` when the record had no id; ids are not foreign keys, so an unknown agent stays representable |
+
+Fact counts on the pack: 100,000 sessions; 409,085 turns; 320,016 tool calls; 42,308 flows;
+183,477 audit decisions; 3,754 alerts; 11,313 rejected records. Session event counts plus the
+flow, audit and alert facts add up to the 1,156,592 canonical events.
+
+## 4 · Aggregates (rebuilt for every date of each load)
+
+| Table | One row per | Counts | Population |
+|---|---|---|---|
+| `agent_daily_behaviour` | day × agent version | sessions, tool calls, tool calls with a known policy, violations, flows, egress violations | sessions on their start day, calls and flows on their own day; unknown-policy calls are not counted as safe |
+| `tenant_risk_metrics` | day × tenant | sessions, sessions with ≥1 tool or egress violation | sessions on their start day |
+| `policy_violation_metrics` | day × policy version | tool calls, violations, flows, egress violations | only events with a known applied policy |
+| `data_quality_metrics` | day × raw file × event type | received, rejected, accepted-but-late | the 9 batch files at their original record grain; reference rows and unreadable times on date 0. Received = accepted + rejected |
+
+Counts, not rates: each analysis states its own denominator.
+
+## 5 · Choices and their justification
+
+| Choice | Rule | Justification |
+|---|---|---|
+| Rejection reasons | 11 reasons, M1's priority order; a record with several problems gets the first | exactly one reason per reject; same counts as M1 |
+| Door (Pydantic) | reject only an unusable shape (missing field, wrong type, unknown event type); pass dirty but fixable content to M1 | rejecting `"DELIVERED"`-style content would throw away records M1 repairs |
+| Table checks (Pandera) | strict columns, types checked not coerced, ranges, unique keys, references, freshness ≤ 7 days before 2026-04-01 | rules are the business's, written once, checked on every batch |
+| Quarantine or halt | a bad row is quarantined; a broken batch or >5% invalid records in a file halts | a broken source must not be loaded row by row |
+| Tool finished before it started | kept with M1's flag `FINISHED_BEFORE_START` (1,603 calls) | the start time is valid, only the end is doubtful (M1 decision A20) |
+| Unknown tenant region | kept with M1's flag `INVALID_REGION` | reference metadata stays usable |
+| Unknown policy profile | `policy_version_applied` and the violation flag stay null (15,868 tool calls) | no policy is invented; unknown is not "allowed" |
+| Missing token counts | null, excluded from sums (effect on cost shown in Task 5) | a 0 would understate cost |
+| Policy validity | declared dates kept; effective window used for joins | the brief: validity dates as ordinary columns; joins need non-overlapping windows |
+| Loads | upsert on the natural key; aggregates delete-then-insert by date; one transaction | running twice changes nothing (run-twice test) |
+| Raw text on Kafka | `stated_goal` never goes on the stream (Task 4) | the brief: operational metadata and indicators only |
+| Labels | `incident_labels.csv` is read once, in Task 5, to score detection rules; never a feature | held-out ground truth |
+
+## 6 · The curated activity as files
+
+`output/parquet/activity/event_date=<day>/data_0.parquet`, written by `run_batch` step 6.
+
+| Item | Rule |
 |---|---|
-| Warehouse grain and natural keys | [Phase 0 interfaces](interfaces.md#2-warehouse-names-and-keys); keys are enforced by DDL and matching warehouse-frame schemas |
-| Record ingress | Pydantic shape validation before M1 repairs; nested policy/SIEM data validated before flattening |
-| Zone boundaries | Exact declared columns/types, no Pandera coercion; explicit reference frames for FKs |
-| Timezones | Reuse M1 source-specific normalization to UTC; no source clock convention changes |
-| Freshness | Fixed as-of 2026-04-01 UTC; newest activity must be within seven days and not after as-of |
-| Nullable tokens/prices | Missing is unknown, never zero; M1 null policy remains |
-| Tool finish before event | Newly quarantined as SCHEMA_VIOLATION; 1,603 rows formerly accepted/flagged in M1 |
-| Other M1 repairs/flags | Retained, including sign/status/alias repairs, nullable retries, explicitly flagged metadata region and unknown policy profile |
-| Deduplication | M1 declared natural keys/earliest ingest rule retained; duplicates that survive to curated validation fail uniqueness, with both copies quarantined |
-| Reject priority | Same closed eleven-value enum and order as M1; one reason per record |
-| Provenance | Original source file/line/record identifier and original payload retained, including nested objects/raw log text |
-| Quarantine and halt | [Contracts](contracts.md#3-one-reason-original-payload-and-quarantine-or-halt); row failures quarantine, structural/freshness/>5% invalid failures halt |
-| Output timestamp encoding | Silver retains UTC nanoseconds; Spark-compatible canonical Parquet uses lossless UTC microseconds; no truncation |
-| Streaming privacy | Shared StreamEvent hook rejects free-text stated_goal and unknown prompt/response fields; actual publication/consumer implementation is Phase 5 |
-| Ground truth | IncidentLabel contract exists; label file metadata is catalogued, but labels are not loaded into warehouse facts or rules |
+| Rows | one per accepted event: the canonical activity, 1,156,592 rows |
+| Columns | the 22 canonical columns (M1's `CANONICAL_COLUMNS`) plus `event_date` |
+| `event_date` | the UTC day of `event_time_utc`; it is the folder name, read back as a column with `hive_partitioning = true` |
+| Order | sorted by `event_time_utc`, then `activity_id` |
+| Format | Parquet, zstd; 61 folders, one file each; replaced on every run |
 
-M2 Phase 1 canonical output contains 1,154,989 rows; rejected output contains
-12,916 records. Source counts and enum counts are recorded in the generated
-`output/reconciliation.csv` and `output/contracts_report.json`. These replace
-Phase 0's historical counts for subsequent M2 work. The full explanation and
-M1 comparison are in [contracts.md](contracts.md#4-demonstrated-results).
+## 7 · Settings and topics
 
+Settings come from environment variables or `M2/.env` (template: `.env.example`), read by
+`kestrel_m2/config.py`: `POSTGRES_*` or `DATABASE_URL`, `KAFKA_BOOTSTRAP`, `SPARK_REMOTE`,
+`KESTREL_DATA_DIR`, `KESTREL_OUTPUT_DIR`, host ports. Never commit a real `.env`.
 
-Phase 2 field definitions and population policies are in [model.md](model.md).
+| Kafka topic | Use | Partitions | Key |
+|---|---|---|---|
+| `kestrel.agent.events` | raw replay of `stream_events.json` | 3 | `session_id` |
+| `kestrel.agent.events.curated` | accepted, normalised events | 3 | `session_id` |
+| `kestrel.agent.events.rejected` | rejected events with one reason | 3 | `session_id` when known |
 
-| Warehouse addition | Meaning / null policy |
-|---|---|
-| `agent_sk`, `source_file_id` | Persistent PostgreSQL identity by agent/release or path/hash; replay preserves IDs |
-| `dim_policy.valid_from`, `valid_to` | Resolved effective interval, end exclusive; original declared windows retained in source |
-| `policy_version_applied` | Version effective at each fact timestamp, including correlated alerts; unknown profile remains null |
-| `date_key`, `time_key` | UTC yyyymmdd / hhmm; undated records use date 0 and null time; calendar includes actual Jan 30 events |
-| `event_count`, `llm_turn_count`, `tool_attempts`, `late_event_count` | Accepted activity counts per session; tool attempts include retries |
-| `trace_complete` | At least one LLM turn and contiguous sequence starting at 1; terminal presence is represented separately |
-| `terminal_event_id`, sequence/ingestion columns | Earliest terminal evidence and original source ordering/arrival, not inferred completion |
-| `task_category`, `task_description` | Original category retained; absent source description stays null |
-| `sequence_number`, `ingest_time_utc`, `lateness_s`, `is_late` | Original prompt/tool ordering and accepted lateness; batch retains late rows |
-| `src_ip`, alert source/destination fields, `match_status` | Correlation evidence; unmatched alerts keep null linkage |
-| Text arrays | Filesystem scopes, expected tool categories, injection indicators; missing stays null where optional |
-| `fact_rejected_record.record_id` | Original raw identifier, or empty string for absent ID; source_record_id then uses line:<line> |
-| `raw_payload`, `reason` | Original raw JSONB / closed rejection ENUM; unknown entity IDs retained without forced dimension matches |
-| `known_policy_tool_call_count` | Tool evaluations with a nonnull policy violation flag; unknown policy is not counted as safe |
-| Quality received/rejected/late | Original record grain across nine processed sources; reference/undated records use date 0 |
-| `dim_source_file.run_id`, `ingested_at` | First-seen manifest hash / UTC ingestion timestamp, retained on conflict |
-
-Phase 2's seven fact counts are 100,000 sessions, 409,085 prompt turns, 318,413
-tool calls, 42,308 network flows, 183,477 audit decisions, 3,754 alerts, and 12,916
-rejected records. Summed session event_count plus the three non-activity event
-facts equals 1,154,989 accepted canonical events. Original intake across nine
-batch sources is 1,167,964, including 59 accepted reference records.
+Consumer group `datahawk-consumer`; offsets committed after the write (Task 4).

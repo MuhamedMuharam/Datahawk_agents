@@ -1,4 +1,7 @@
-"""M2 interfaces shared by all tracks; environment overrides M2/.env."""
+"""M2 settings shared by every phase: paths, database, Kafka, Spark, natural keys.
+
+Values can be overridden by environment variables or M2/.env.
+"""
 import os
 from pathlib import Path
 
@@ -16,8 +19,7 @@ def _path(name: str, default: Path) -> Path:
 
 DATA_DIR = _path("KESTREL_DATA_DIR", REPO_DIR / "kestrel-telemetry-pack-v1")
 OUTPUT_DIR = _path("KESTREL_OUTPUT_DIR", M2_DIR / "output")
-M1_CANONICAL_PATH = _path("M1_CANONICAL_PATH", REPO_DIR / "M1/output/canonical_activity.parquet")
-BOOTSTRAP_CANONICAL_PATH = OUTPUT_DIR / "m1/canonical_activity.parquet"
+CANONICAL_PATH = OUTPUT_DIR / "canonical_activity.parquet"   # written by run_batch, read by Spark
 PARQUET_ACTIVITY_DIR = OUTPUT_DIR / "parquet/activity"
 QUARANTINE_DIR = OUTPUT_DIR / "quarantine"
 CATALOG_DIR = OUTPUT_DIR / "catalog"
@@ -43,7 +45,7 @@ CONSUMER_GROUP = os.environ.get("KAFKA_CONSUMER_GROUP", "datahawk-consumer")
 SPARK_REMOTE = os.environ.get("SPARK_REMOTE", "sc://localhost:15002")
 ANALYTICS_PREFIX = "analytics_"
 
-# Natural keys are the conflict targets for Phase 2; never use M1's replace load.
+# Natural keys: the conflict target of every warehouse upsert (never M1's replace load).
 TABLE_KEYS = {
     "dim_source_file": ("path", "sha256"),
     "dim_tenant": ("tenant_id",),
@@ -65,12 +67,12 @@ TABLE_KEYS = {
     "data_quality_metrics": ("date_key", "source_file_id", "event_type"),
 }
 
-BRIDGE_KEYS = {
-    'bridge_policy_tool': ('sandbox_profile_id', 'policy_version', 'tool_id'),
-    'bridge_policy_egress': ('sandbox_profile_id', 'policy_version', 'host'),
-    'bridge_policy_denied_port': ('sandbox_profile_id', 'policy_version', 'port'),
+POLICY_LIST_KEYS = {
+    'policy_allowed_tool': ('sandbox_profile_id', 'policy_version', 'tool_id'),
+    'policy_egress_host': ('sandbox_profile_id', 'policy_version', 'host'),
+    'policy_denied_port': ('sandbox_profile_id', 'policy_version', 'port'),
 }
-WAREHOUSE_KEYS = {**TABLE_KEYS, **BRIDGE_KEYS}
+WAREHOUSE_KEYS = {**TABLE_KEYS, **POLICY_LIST_KEYS}
 
 # Resolve M2 settings before importing M1, whose config loads its own optional .env.
 from kestrel_clean.integrate import CANONICAL_COLUMNS

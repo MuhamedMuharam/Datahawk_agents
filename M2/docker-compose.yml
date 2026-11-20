@@ -6,7 +6,6 @@ x-python: &python
   environment: &environment
     KESTREL_DATA_DIR: /data/raw
     KESTREL_OUTPUT_DIR: /app/M2/output
-    M1_CANONICAL_PATH: /data/m1/canonical_activity.parquet
     POSTGRES_HOST: postgres
     POSTGRES_PORT: 5432
     POSTGRES_USER: ${POSTGRES_USER:-kestrel}
@@ -20,7 +19,6 @@ x-python: &python
     SPARK_REMOTE: sc://spark:15002
   volumes:
     - ${KESTREL_DATA_HOST_DIR:-../kestrel-telemetry-pack-v1}:/data/raw:ro
-    - ../M1/output:/data/m1:ro
     - ./output:/app/M2/output
   restart: "no"
 
@@ -101,8 +99,7 @@ services:
       - "127.0.0.1:${SPARK_CONNECT_PORT:-15002}:15002"
       - "127.0.0.1:${SPARK_UI_PORT:-4040}:4040"
     volumes:
-      - ../M1/output:/data/m1:ro
-      - ./output:/app/M2/output
+        - ./output:/app/M2/output
     healthcheck:
       test: [CMD-SHELL, "bash -c 'echo > /dev/tcp/127.0.0.1/15002'"]
       interval: 10s

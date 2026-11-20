@@ -1,12 +1,3 @@
-# Keep planned folders, ignore reproducible runtime output.
+# Everything the pipeline writes is generated; keep only the empty output folder.
 /output/*
 !/output/.gitkeep
-!/output/parquet/
-!/output/quarantine/
-!/output/catalog/
-/output/parquet/*
-!/output/parquet/.gitkeep
-/output/quarantine/*
-!/output/quarantine/.gitkeep
-/output/catalog/*
-!/output/catalog/.gitkeep

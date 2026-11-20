@@ -1,4 +1,4 @@
-"""Phase 0 broker/topic check; does not replay the held-out feed."""
+"""Checks that Kafka is reachable and the three topics exist. Replaced by the producer and consumer in Task 4."""
 from confluent_kafka.admin import AdminClient
 
 from kestrel_m2 import config
@@ -10,8 +10,7 @@ def main():
         topic = metadata.topics.get(name)
         if topic is None or topic.error or len(topic.partitions) != config.KAFKA_PARTITIONS:
             raise RuntimeError(f"Topic {name} must exist with {config.KAFKA_PARTITIONS} partitions")
-    print("Phase 0 Kafka check passed: all three topics have three partitions. "
-          "Producer/consumer processing arrives in Phase 5.")
+    print("Kafka check passed: all three topics have three partitions.")
 
 
 if __name__ == "__main__":

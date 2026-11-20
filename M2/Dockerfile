@@ -8,7 +8,7 @@ RUN pip install --no-cache-dir -r M2/requirements.txt
 COPY M1/kestrel_clean M1/kestrel_clean
 COPY M2/kestrel_m2 M2/kestrel_m2
 COPY M2/tests M2/tests
-COPY M2/fixtures M2/fixtures
+COPY M2/broken_inputs M2/broken_inputs
 RUN useradd --create-home --uid 1000 kestrel \
     && mkdir -p /app/M2/output && chown -R kestrel /app
 USER kestrel
