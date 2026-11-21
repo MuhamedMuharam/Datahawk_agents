@@ -1,14 +1,19 @@
-"""Task 2, storage: the curated activity as partitioned Parquet, the CSV benchmark, DuckDB queries.
+"""Storage: the curated activity as plain files on disk, read by DuckDB inside Python, and by Spark.
 
-    write_partitioned()   run_batch step 6. One folder per UTC day, one file in each:
+The rest of warehouse/ is about PostgreSQL. This file is not: no server, no loading step.
+The data is Parquet files on disk, and a query engine (DuckDB here, Spark in Task 5) reads them directly.
+
+    write_partitioned()   run_batch step 6. The canonical activity plus event_date (the UTC day),
+                          sorted by time, one folder per day, one file in each:
                           output/parquet/activity/event_date=2026-03-15/data_0.parquet
-    benchmark()           the same rows in five layouts: size, file count, time of two questions
+    benchmark()           the same rows written five ways (CSV, Parquet one file, sorted, by day,
+                          by day and hour); size, file count and the time of each question given
     row_groups()          each row group's first and last event_date, read from the file's footer
     files_scanned()       how many of a folder's files DuckDB opened for a query (partition pruning)
-    read_activity()       how DuckDB reads any of the layouts, for use in FROM
+    read_activity()       the FROM clause that reads a CSV file, a Parquet file or a partitioned folder
 
-Everything here is DuckDB SQL straight on files: no server, no loading step.
-DuckDB is set to UTC, so event_date is the UTC day of event_time_utc, as in the warehouse.
+The questions the benchmark times are written in notebook 02, where they can be read.
+DuckDB is set to UTC, so event_date is the UTC day of event_time_utc, as in dim_date.
 """
 import re
 import shutil
@@ -21,17 +26,6 @@ import pandas as pd
 from kestrel_m2 import config
 
 BENCHMARK_DIR = config.OUTPUT_DIR / 'benchmark'
-DAY = '2026-03-15'
-
-# Question 1, one day: tool calls and violations per tenant on 15 March.
-ONE_DAY = f"""
-    SELECT tenant_id, count(*) AS tool_calls, count(*) FILTER (WHERE is_policy_violation) AS violations
-    FROM {{table}}
-    WHERE event_date = DATE '{DAY}' AND activity_type = 'tool_call'
-    GROUP BY tenant_id ORDER BY tenant_id"""
-
-# Question 2, every row: events per activity type.
-WHOLE_TABLE = "SELECT activity_type, count(*) AS events FROM {table} GROUP BY 1 ORDER BY 1"
 
 
 def connect():
@@ -78,8 +72,11 @@ def best_of(con, query, repeat=3):
     return min(times)
 
 
-def benchmark(source=None, folder=None):
-    """Write the same rows five ways, then measure size, file count and the two questions."""
+def benchmark(questions, source=None, folder=None):
+    """Write the same rows five ways, then measure size, file count and each question.
+
+    questions: {name: SQL with {table} where the FROM goes}. Returns one row per layout.
+    """
     source, folder = Path(source or config.CANONICAL_PATH), Path(folder or BENCHMARK_DIR)
     shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir(parents=True)
@@ -100,14 +97,12 @@ def benchmark(source=None, folder=None):
         path = folder / name
         con.execute(f"COPY ({rows}) TO '{path.as_posix()}' ({options})")
         files = [path] if path.is_file() else list(path.rglob('*.parquet'))
-        table = read_activity(path)
-        results.append({
-            'layout': layout,
-            'size_mb': round(sum(f.stat().st_size for f in files) / 1e6, 1),
-            'files': len(files),
-            'one_day_s': round(best_of(con, ONE_DAY.format(table=table)), 4),
-            'whole_table_s': round(best_of(con, WHOLE_TABLE.format(table=table)), 4),
-        })
+        result = {'layout': layout,
+                  'size_mb': round(sum(f.stat().st_size for f in files) / 1e6, 1),
+                  'files': len(files)}
+        for question, sql in questions.items():
+            result[f'{question}_s'] = round(best_of(con, sql.format(table=read_activity(path))), 4)
+        results.append(result)
     return pd.DataFrame(results).set_index('layout')
 
 

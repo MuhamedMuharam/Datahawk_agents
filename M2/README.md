@@ -7,7 +7,7 @@
 |---|---|---|
 | 1 Contracts | done | [notebooks/01_contracts.ipynb](notebooks/01_contracts.ipynb), [docs/contracts.md](docs/contracts.md) |
 | 2 Warehouse and storage | done | [notebooks/02_warehouse.ipynb](notebooks/02_warehouse.ipynb), [docs/warehouse.md](docs/warehouse.md) |
-| 3 Beyond tables | source catalogue done (it is `dim_source_file`); policies in DuckDB to do | |
+| 3 Beyond tables | done | [notebooks/03_beyond_tables.ipynb](notebooks/03_beyond_tables.ipynb), [docs/beyond_tables.md](docs/beyond_tables.md) |
 | 4 Streaming | to do | |
 | 5 Spark analytics | to do | |
 
@@ -25,8 +25,8 @@ Every table and column: [docs/data_dictionary.md](docs/data_dictionary.md).
 | 3 clean | bronze → silver (= curated) tables | M1 `kestrel_clean.clean.clean_all()` |
 | 4 check | Pandera checks every silver table; bad rows → quarantine, broken batch → halt | M2 `contracts/tables.py` |
 | 5 combine | silver → canonical activity, one row per event | M1 `kestrel_clean.integrate.build_integration()` |
-| 6 store | canonical activity → Parquet partitioned by day, for DuckDB and Spark | M2 `storage/parquet.py` |
-| 7 load | star schema in PostgreSQL, one transaction, upserts | M2 `warehouse/load.py` |
+| 6 store | canonical activity → Parquet partitioned by day, for DuckDB and Spark | M2 `warehouse/storage.py` |
+| 7 load | catalogue the raw files, flatten the policies in DuckDB, then the star schema in PostgreSQL, one transaction, upserts | M2 `warehouse/load.py`, `beyond_tables/` |
 
 Current result on the pack: **1,156,592 canonical rows, 11,313 rejected records**, the same
 as M1, and for every file received = accepted + rejected. A halted run exits with code 2.
@@ -73,9 +73,18 @@ built, the producer, consumer and analytics jobs only check that Kafka and Spark
 | Spark Connect | `sc://localhost:15002` | `sc://spark:15002` |
 | Spark UI | <http://localhost:4040> | `spark:4040` |
 
-Adminer login: system PostgreSQL, server `postgres`, user and password `kestrel`, database
-`kestrel_m2` (local development credentials). Stop with `docker compose down`; add `-v` to
-also delete the database and Kafka volumes.
+**Adminer** (browse the warehouse): open <http://localhost:8081> and log in with
+
+| Field | Value |
+|---|---|
+| System | PostgreSQL |
+| Server | `postgres` (the Compose service name: Adminer runs inside Compose, so `localhost` would be Adminer itself) |
+| Username / Password | `kestrel` / `kestrel` (local development credentials) |
+| Database | `kestrel_m2` |
+
+From a tool on your laptop instead (DBeaver, psql, VS Code), use host `localhost`, port `5434`.
+
+Stop with `docker compose down`; add `-v` to also delete the database and Kafka volumes.
 
 **After `schema.sql` changes** (a pull that adds or renames a table or column), recreate the
 database once: `docker compose down -v`, then `docker compose up --build -d`. The load stops with
@@ -187,14 +196,14 @@ M2/
 │  ├─ run_batch.py ✓       the batch pipeline (steps 1-7 above)
 │  ├─ contracts/ ✓    [1]  records.py (Pydantic) · tables.py (Pandera) · quarantine.py
 │  ├─ warehouse/ ✓    [2]  schema.sql · dimensions.py · facts.py · aggregates.py · checks.py · load.py
-│  ├─ storage/ ✓      [2]  parquet.py (partitioned Parquet, CSV benchmark, DuckDB)
-│  ├─ catalog/        [3]  source_catalog.py; planned: becomes beyond_tables/ with catalog.py + policies.sql
+│  │                        storage.py (Parquet files on disk, read by DuckDB and Spark)
+│  ├─ beyond_tables/ ✓ [3] policies.py (sandbox_policies.json flattened in DuckDB) · catalog.py (source-file catalogue)
 │  ├─ streaming/      [4]  setup.py (checks Kafka is reachable); planned: producer.py · consumer.py
 │  └─ run_analytics.py [5] checks Spark is reachable; planned: analytics/ (analyses and metrics)
-├─ notebooks/              01_contracts ✓ · 02_warehouse ✓ · planned: 03_beyond_tables · 04_streaming · 05_analytics
-├─ tests/                  test_contracts ✓ · test_warehouse ✓ · test_storage ✓ · test_idempotency ✓ (the run-twice test)
+├─ notebooks/              01_contracts ✓ · 02_warehouse ✓ · 03_beyond_tables ✓ · planned: 04_streaming · 05_analytics
+├─ tests/                  test_contracts ✓ · test_warehouse ✓ · test_storage ✓ · test_beyond_tables ✓ · test_idempotency ✓ (the run-twice test)
 ├─ broken_inputs/ ✓   [1]  the deliberately broken files
-├─ docs/                   Kestrel_M2_Plan.pdf ✓ · decisions.md ✓ · data_dictionary.md ✓ · contracts.md ✓ · warehouse.md ✓
+├─ docs/                   Kestrel_M2_Plan.pdf ✓ · decisions.md ✓ · data_dictionary.md ✓ · contracts.md ✓ · warehouse.md ✓ · beyond_tables.md ✓
 └─ output/                 generated (see above)
 ```
 

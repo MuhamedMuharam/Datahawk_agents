@@ -9,6 +9,7 @@ import pandas as pd
 
 UNKNOWN_DATE = date(1900, 1, 1)   # date_key 0: for records whose time could not be read
 PACK_DAYS = (date(2026, 1, 31), date(2026, 4, 1))   # the period the pack covers
+POLICY_KEY = ['sandbox_profile_id', 'policy_version']
 
 
 def dim_tenant(silver):
@@ -34,26 +35,25 @@ def dim_tool(silver):
                             'requires_approval', 'owner_team']].rename(columns={'tool_category': 'category'})
 
 
-def dim_policy(silver):
-    """One row per policy version: the declared validity dates and M1's effective window."""
-    out = silver['policies'][['sandbox_profile_id', 'policy_version', 'valid_from', 'valid_to',
-                              'effective_from', 'effective_to', 'has_network_block', 'max_egress_mb',
-                              'max_runtime_s', 'max_memory_mb', 'escalation_allowed']].copy()
-    paths = silver['policy_fs'].groupby(['sandbox_profile_id', 'policy_version', 'scope']).path.agg(list)
-    for scope in ('read', 'write'):
-        out[f'filesystem_{scope}_scope'] = [paths.get((p, v, scope), [])
-                                            for p, v in zip(out.sandbox_profile_id, out.policy_version)]
-    return out
+def dim_policy(policies, silver):
+    """One row per policy version: flattened in DuckDB (beyond_tables.policies), plus M1's effective window.
+
+    Only versions that passed the contracts (in silver['policies']) are kept. The effective window
+    is M1's resolution of overlapping validity dates, a cleaning rule, so it comes from silver.
+    """
+    window = silver['policies'][POLICY_KEY + ['effective_from', 'effective_to']]
+    out = policies['policy_versions'].merge(window.astype({'policy_version': 'int64'}), on=POLICY_KEY)
+    columns = ['sandbox_profile_id', 'policy_version', 'valid_from', 'valid_to', 'effective_from', 'effective_to',
+               'has_network_block', 'max_egress_mb', 'max_runtime_s', 'max_memory_mb', 'escalation_allowed',
+               'filesystem_read_scope', 'filesystem_write_scope']
+    return out[columns]
 
 
-def policy_lists(silver):
-    """The three lists inside each policy, one row per (policy version, item)."""
-    key = ['sandbox_profile_id', 'policy_version']
-    return {
-        'policy_allowed_tool': silver['policy_tools'][key + ['tool_id']],
-        'policy_egress_host': silver['policy_egress'][key + ['egress_pattern']].rename(columns={'egress_pattern': 'host'}),
-        'policy_denied_port': silver['policy_ports'][key + ['denied_port']].rename(columns={'denied_port': 'port'}),
-    }
+def policy_lists(policies, silver):
+    """The three lists inside each policy, one row per (policy version, item), for accepted versions only."""
+    accepted = silver['policies'][POLICY_KEY].astype({'policy_version': 'int64'})
+    return {name: policies[name].merge(accepted, on=POLICY_KEY)
+            for name in ('policy_allowed_tool', 'policy_egress_host', 'policy_denied_port')}
 
 
 def dim_date(event_times):

@@ -12,7 +12,7 @@ Everything else (silver tables, canonical activity, quarantine) is produced here
     step 3  clean     M1  kestrel_clean.clean.clean_all()      bronze -> silver (= curated)
     step 4  check     M2  contracts.tables.check_silver_tables() Pandera, one table at a time
     step 5  combine   M1  kestrel_clean.integrate.build_integration()  silver -> canonical
-    step 6  store     M2  storage.parquet.write_partitioned()  canonical -> Parquet, one folder per day
+    step 6  store     M2  warehouse.storage.write_partitioned()  canonical -> Parquet, one folder per day
     step 7  load      M2  warehouse.load.load_warehouse()      canonical + silver -> PostgreSQL
 
 Output (all under M2/output/):
@@ -38,7 +38,7 @@ from . import config
 from .contracts.quarantine import MAX_INVALID_SHARE, PipelineHalted, halt_if_too_many, write_quarantine
 from .contracts.records import check_raw_records
 from .contracts.tables import Activity, check_silver_tables, check_table, fill_known
-from .storage.parquet import write_partitioned
+from .warehouse.storage import write_partitioned
 
 SILVER_TABLES = ['tenants', 'agents', 'tools', 'tool_aliases', 'model_pricing',
                  'policies', 'policy_tools', 'policy_egress', 'policy_ports', 'policy_fs',

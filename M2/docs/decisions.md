@@ -12,6 +12,7 @@ Requirements come from the brief (`Kestrel M2.pdf`) and the course labs. The pla
 | C | Task 1 · Contracts |
 | W | Task 2 · Warehouse |
 | P | Task 2 · Parquet and DuckDB |
+| B | Task 3 · Beyond tables |
 | L | Open items for later tasks |
 
 ## Setup
@@ -53,7 +54,7 @@ Requirements come from the brief (`Kestrel M2.pdf`) and the course labs. The pla
 
 | ID | Decision | Why | Where |
 |---|---|---|---|
-| W1 | The warehouse in six files, one job each: `schema.sql` (every table), `dimensions.py`, `facts.py`, `aggregates.py`, `checks.py`, `load.py` | One CREATE per table in one place; one function per table | `kestrel_m2/warehouse/` |
+| W1 | Task 2 in one folder, `warehouse/`, seven files with one job each: `schema.sql` (every table), `dimensions.py`, `facts.py`, `aggregates.py`, `checks.py`, `load.py` for PostgreSQL, and `storage.py` for the Parquet files | One CREATE per table in one place; one function per table | `kestrel_m2/warehouse/` |
 | W2 | Every table has a declared natural key, used as the upsert target; nothing is ever replaced wholesale | The brief: idempotent loads keyed on a declared natural key | `config.TABLE_KEYS`, `config.POLICY_LIST_KEYS` |
 | W3 | One transaction per load: `COPY` into a temporary staging table, then `INSERT … ON CONFLICT (natural key) DO UPDATE`; aggregates delete the load's dates, then insert; an advisory lock stops two loads at once | The brief: upsert or delete-then-insert-partition semantics. A failure anywhere leaves every table as it was | `warehouse/load.py` |
 | W4 | A Pandera check runs before every table write. It is built from the table's definition in PostgreSQL (columns, types, NOT NULL, keys, foreign keys) | The curated → warehouse boundary of the brief. Columns are declared once, in `schema.sql`, so the check can't disagree with the table | `warehouse/checks.py` |
@@ -61,8 +62,8 @@ Requirements come from the brief (`Kestrel M2.pdf`) and the course labs. The pla
 | W6 | `agent_sk` and `source_file_id` are identity columns: the database assigns them on first insert and the load reads them back; a rerun keeps them. Every other table uses its natural key | Keep both: the natural key finds the row, the integer key joins fast; ids must not change between runs | `schema.sql`, `load.py` |
 | W7 | `dim_tenant` holds real tenants only; an alias maps to its tenant (M1's `tn_004 → tn_003`) | One row per real tenant | `dimensions.dim_tenant` |
 | W8 | `dim_policy` keeps the source's `valid_from`/`valid_to` **and** M1's resolved, non-overlapping window `effective_from`/`effective_to`, which the joins use | The brief: validity dates kept as ordinary columns. Research v2 says it ends on 1 February, but v3 starts on 25 January: both facts are kept | `dimensions.dim_policy`, `schema.sql` |
-| W9 | A policy's three lists become three tables, one row per (policy version, item): `policy_allowed_tool`, `policy_egress_host`, `policy_denied_port`. The file-system scopes stay as `text[]` columns in `dim_policy` | A list inside one column can't be joined on. The allowed tools give the policy-violation rate, the egress hosts the egress-violation rate, the denied ports the blocked-port check; the scopes are only read | `schema.sql`, `dimensions.policy_lists` |
-| W10 | `dim_source_file` is the source-file catalogue: one row per raw file of the pack (11), with path, format, size, row count, SHA-256, `is_duplicate`, first `ingested_at`; natural key `(path, sha256)`, `ON CONFLICT DO NOTHING`. Every fact has `source_file_id` and `source_line` | The brief: a pointer back to the raw source file must survive into the warehouse; Task 3 asks for this catalogue. Only raw files: they are what the warehouse is built from, and they don't change between runs | `catalog/source_catalog.py`, `load.py` |
+| W9 | A policy's three lists become three tables, one row per (policy version, item): `policy_allowed_tool`, `policy_egress_host`, `policy_denied_port`. The file-system scopes stay as `text[]` columns in `dim_policy` | A list inside one column can't be joined on. The allowed tools give the policy-violation rate, the egress hosts the egress-violation rate, the denied ports the blocked-port check; the scopes are only read | `schema.sql`, `beyond_tables/policies.py`, `dimensions.policy_lists` |
+| W10 | `dim_source_file` is the source-file catalogue: one row per raw file of the pack (11), with path, format, size, row count, SHA-256, `is_duplicate`, first `ingested_at`; natural key `(path, sha256)`, `ON CONFLICT DO NOTHING`. Every fact has `source_file_id` and `source_line` | The brief: a pointer back to the raw source file must survive into the warehouse; Task 3 asks for this catalogue. Only raw files: they are what the warehouse is built from, and they don't change between runs | `beyond_tables/catalog.py`, `load.py` |
 | W11 | Facts carry agent_id, release_version, agent_sk, sandbox_profile_id, policy_version_applied, date_key, time_key, event_time_utc, source_file_id, source_record_id, source_line | The brief: facts carry the version applied; stable ids and a pointer to the raw file survive | `facts.CONTEXT` |
 | W12 | Each fact's `policy_version_applied` comes from M1's `_effective_version` at the fact's own time, SIEM alerts included | "Was this allowed then?" is one join; M1's logic reused | `facts.with_context` |
 | W13 | Unknown sandbox profile → `policy_version_applied` and `is_policy_violation` stay null (15,868 tool calls), not counted as allowed | No policy is invented; unknown ≠ allowed | `facts.py`, `aggregates.py` |
@@ -79,17 +80,26 @@ Requirements come from the brief (`Kestrel M2.pdf`) and the course labs. The pla
 
 | ID | Decision | Why | Where |
 |---|---|---|---|
-| P1 | The curated activity table = the canonical activity plus `event_date`, written as Parquet (zstd) partitioned by `event_date`: one folder per UTC day, one file in each (`data_0.parquet`) | The brief: the curated activity as partitioned Parquet. Queries filter on a day, and 61 days give 61 files, each about 0.4 MB | `storage/parquet.py`, `run_batch` step 6 |
-| P2 | `event_date` is the UTC day: DuckDB runs with `TimeZone = 'UTC'` | Every timestamp in M2 is UTC, so a day means the same thing in the files and in `dim_date` | `parquet.connect` |
-| P3 | Rows are sorted by `event_time_utc, activity_id` before writing, and the folder is deleted and written again on every run | Sorted rows let a row group's min and max skip it; a fixed order and a fresh folder give the same files on every run | `parquet.write_partitioned` |
+| P1 | The curated activity table = the canonical activity plus `event_date`, written as Parquet (zstd) partitioned by `event_date`: one folder per UTC day, one file in each (`data_0.parquet`) | The brief: the curated activity as partitioned Parquet. Queries filter on a day, and 61 days give 61 files, each about 0.4 MB | `warehouse/storage.py`, `run_batch` step 6 |
+| P2 | `event_date` is the UTC day: DuckDB runs with `TimeZone = 'UTC'` | Every timestamp in M2 is UTC, so a day means the same thing in the files and in `dim_date` | `storage.connect` |
+| P3 | Rows are sorted by `event_time_utc, activity_id` before writing, and the folder is deleted and written again on every run | Sorted rows let a row group's min and max skip it; a fixed order and a fresh folder give the same files on every run | `storage.write_partitioned` |
 | P4 | `canonical_activity.parquet` (one file, microseconds) stays as well | Spark reads one file directly; the partitioned folder is for queries by day | `run_batch.write_for_spark` |
-| P5 | The benchmark writes the same rows five ways (CSV; Parquet one file; Parquet sorted with 100,000-row groups; partitioned by day; partitioned by day and hour) and measures size, file count and two queries (one day, whole table), best of 3, with DuckDB straight on the files | The brief: benchmark against CSV and report size, query time and what the partition key did to file count. Day and hour stands in for a too-fine key; a key like `session_id` would write 100,000 folders | `parquet.benchmark`, notebook 02 sections 9–11, `docs/warehouse.md` |
+| P5 | The benchmark writes the same rows five ways (CSV; Parquet one file; Parquet sorted with 100,000-row groups; partitioned by day; partitioned by day and hour) and measures size, file count and two queries (one day, whole table), best of 3, with DuckDB straight on the files | The brief: benchmark against CSV and report size, query time and what the partition key did to file count. Day and hour stands in for a too-fine key; a key like `session_id` would write 100,000 folders | `storage.benchmark`, notebook 02 sections 8–11 (the two questions are written there), `docs/warehouse.md` |
+
+## Task 3 · Beyond tables
+
+| ID | Decision | Why | Where |
+|---|---|---|---|
+| B1 | `sandbox_policies.json` is flattened in DuckDB with four queries on `read_json`: objects become columns (`network.max_egress_mb`) in one row per policy version; each list becomes its own table with `unnest` | The brief: flatten in DuckDB rather than by hand. One table per list, because three lists in one table multiply (3 × 3 × 4 = 36 rows for research v3 instead of 10) | `beyond_tables/policies.py` |
+| B2 | `has_network_block` = `network IS NOT NULL`; a version without it allows no egress | Dataset Description 3.4 | `policies.VERSIONS` |
+| B3 | `dim_policy` = the DuckDB rows plus M1's effective window from the silver table; only versions that passed the contracts are loaded | The window resolves overlapping validity dates: a cleaning rule (M1), not a shape. The contracts stay the gate into the warehouse | `dimensions.dim_policy`, `dimensions.policy_lists` |
+| B4 | The DuckDB tables must equal M1's pandas flattening row for row | Two flattenings of one file must agree; the warehouse tables loaded from DuckDB are identical, by checksum, to those loaded from M1's | `tests/test_beyond_tables.py`, notebook 03 section 4 |
+| B5 | The catalogue lives in `beyond_tables/catalog.py` and runs first in every load (W10); `row_count` counts records the way each format defines them, not lines | Facts need their `source_file_id` when they are loaded; a CSV field can hold a line break | `beyond_tables/catalog.py` |
 
 ## Open items for later tasks
 
 | ID | Item | Task |
 |---|---|---|
-| L1 | `dim_policy` and its three list tables must be built from DuckDB (`read_json` + `unnest`), not from M1's pandas flattening; check row-for-row equality with today's tables | 3 |
-| L2 | Stream rejects need a source pointer: `stream_events.json` as `source_file_id`, the position in the feed as `source_line`, so they fit `fact_rejected_record`'s key | 4 |
-| L3 | The producer strips `stated_goal` (C16); record here whether it is dropped or replaced by a hash | 4 |
-| L4 | Metric comparisons with M1 use the same population as M1 (C11) | 5 |
+| L1 | Stream rejects need a source pointer: `stream_events.json` as `source_file_id`, the position in the feed as `source_line`, so they fit `fact_rejected_record`'s key | 4 |
+| L2 | The producer strips `stated_goal` (C16); record here whether it is dropped or replaced by a hash | 4 |
+| L3 | Metric comparisons with M1 use the same population as M1 (C11) | 5 |

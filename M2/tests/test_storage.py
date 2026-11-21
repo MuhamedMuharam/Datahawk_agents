@@ -1,4 +1,4 @@
-"""Task 2 storage: the partitioned Parquet and the footer reader. Fast, small files only.
+"""Task 2 storage (warehouse/storage.py): the partitioned Parquet and the footer reader. Fast, small files only.
 
 Run from the repository root:  PYTHONPATH=M1:M2 python -m unittest discover -s M2/tests
 """
@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 
 import pandas as pd
 
-from kestrel_m2.storage import parquet
+from kestrel_m2.warehouse import storage
 
 
 def small_canonical(folder):
@@ -30,24 +30,24 @@ class PartitionTests(unittest.TestCase):
     def test_one_folder_per_utc_day_and_a_rerun_replaces_it(self):
         with TemporaryDirectory() as folder:
             source, target = small_canonical(folder), Path(folder) / 'activity'
-            self.assertEqual(parquet.write_partitioned(source, target), 3)
+            self.assertEqual(storage.write_partitioned(source, target), 3)
             (target / 'event_date=1999-01-01').mkdir()                      # left over from an old run
-            self.assertEqual(parquet.write_partitioned(source, target), 3)
+            self.assertEqual(storage.write_partitioned(source, target), 3)
             self.assertEqual(sorted(p.name for p in target.iterdir()),
                              ['event_date=2026-03-01', 'event_date=2026-03-02', 'event_date=2026-03-03'])
-            con = parquet.connect()
-            rows = con.sql(f"SELECT event_date, count(*) FROM {parquet.read_activity(target)} "
+            con = storage.connect()
+            rows = con.sql(f"SELECT event_date, count(*) FROM {storage.read_activity(target)} "
                            f"GROUP BY 1 ORDER BY 1").fetchall()
             self.assertEqual([n for _, n in rows], [2, 2, 2])
-            one_day = f"SELECT count(*) FROM {parquet.read_activity(target)} WHERE event_date = DATE '2026-03-02'"
-            self.assertEqual(parquet.files_scanned(one_day), (1, 3))           # the other days are skipped
+            one_day = f"SELECT count(*) FROM {storage.read_activity(target)} WHERE event_date = DATE '2026-03-02'"
+            self.assertEqual(storage.files_scanned(one_day), (1, 3))           # the other days are skipped
 
     def test_footer_gives_each_row_group_its_first_and_last_day(self):
         with TemporaryDirectory() as folder:
             source, path = small_canonical(folder), Path(folder) / 'sorted.parquet'
-            parquet.connect().execute(f"COPY ({parquet.curated_rows(source)}) TO '{path.as_posix()}' "
+            storage.connect().execute(f"COPY ({storage.curated_rows(source)}) TO '{path.as_posix()}' "
                                       f"(FORMAT parquet, ROW_GROUP_SIZE 2)")
-            groups = parquet.row_groups(path)
+            groups = storage.row_groups(path)
             self.assertEqual(groups['rows'].sum(), 6)
             self.assertEqual(groups.first_day.min(), '2026-03-01')
             self.assertEqual(groups.last_day.max(), '2026-03-03')

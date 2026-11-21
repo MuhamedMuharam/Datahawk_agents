@@ -20,7 +20,8 @@ from psycopg import sql
 from psycopg.types.json import Jsonb
 
 from kestrel_m2 import config
-from kestrel_m2.catalog.source_catalog import source_catalogue
+from kestrel_m2.beyond_tables.catalog import source_catalogue
+from kestrel_m2.beyond_tables.policies import flatten_policies
 from kestrel_m2.contracts.quarantine import PipelineHalted
 from . import dimensions as dims
 from .aggregates import SQL as AGGREGATE_SQL, data_quality_metrics
@@ -42,7 +43,7 @@ def load_warehouse(connection, silver, canonical):
         cursor.execute('SELECT pg_advisory_xact_lock(1262839378)')
         cursor.execute(SCHEMA.read_text())
 
-        # 2. Source files: what this load is built from (Task 3's catalogue).
+        # 2. Source files: what this load is built from (the catalogue, Task 3).
         catalogue = source_catalogue(config.DATA_DIR)
         write_table(cursor, 'dim_source_file', catalogue, on_conflict='nothing')
         catalogue = pd.read_sql_query('SELECT * FROM dim_source_file', connection).merge(
@@ -52,8 +53,9 @@ def load_warehouse(connection, silver, canonical):
         # 3. Dimensions (dim_date comes later: its range includes the rejected records' dates).
         write_table(cursor, 'dim_tenant', dims.dim_tenant(silver))
         write_table(cursor, 'dim_tool', dims.dim_tool(silver))
-        write_table(cursor, 'dim_policy', dims.dim_policy(silver))
-        for name, frame in dims.policy_lists(silver).items():
+        policies = flatten_policies(config.DATA_DIR)                   # DuckDB (Task 3)
+        write_table(cursor, 'dim_policy', dims.dim_policy(policies, silver))
+        for name, frame in dims.policy_lists(policies, silver).items():
             write_table(cursor, name, frame)
         write_table(cursor, 'dim_time', dims.dim_time())
         write_table(cursor, 'dim_agent', dims.dim_agent(silver))

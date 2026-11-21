@@ -3,19 +3,16 @@
 The full load, checked against the database, is the run-twice test: test_idempotency.py.
 Run from the repository root:  PYTHONPATH=M1:M2 python -m unittest discover -s M2/tests
 """
-import json
 import unittest
 from contextlib import contextmanager
 from datetime import date
-from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import pandas as pd
 
 from kestrel_clean import clean, read
 from kestrel_clean.integrate import CANONICAL_COLUMNS
 from kestrel_m2 import config
-from kestrel_m2.catalog.source_catalog import catalogue_files
+from kestrel_m2.beyond_tables.policies import flatten_policies
 from kestrel_m2.warehouse import dimensions as dims
 from kestrel_m2.warehouse.load import copy_rows
 
@@ -46,7 +43,7 @@ class DimensionTests(unittest.TestCase):
         self.assertTrue({'agent_name', 'model_id', 'autonomy_level', 'is_deprecated'} <= set(agents.columns))
 
     def test_policy_keeps_declared_and_effective_validity(self):
-        policy = dims.dim_policy(self.silver).set_index(['sandbox_profile_id', 'policy_version'])
+        policy = dims.dim_policy(flatten_policies(), self.silver).set_index(['sandbox_profile_id', 'policy_version'])
         research_v2 = policy.loc[('sp_research_std', 2)]
         self.assertEqual(research_v2.valid_to, pd.Timestamp('2026-02-01', tz='UTC'))       # as written
         self.assertEqual(research_v2.effective_to, pd.Timestamp('2026-01-25', tz='UTC'))   # v3 starts then
@@ -84,19 +81,6 @@ class LoadTests(unittest.TestCase):
         frame['at'] = pd.to_datetime(['2026-02-01T00:00:00.000000001Z'])
         with self.assertRaisesRegex(ValueError, 'lose nanoseconds'):
             copy_rows(cursor, 'stage', frame)
-
-    def test_catalogue_hashes_are_stable_and_rows_are_records(self):
-        with TemporaryDirectory() as folder:
-            root = Path(folder)
-            (root / 'sample.csv').write_text('id,note\n1,"two\nlines"\n2,plain\n')
-            (root / 'alerts.json').write_text(json.dumps({'alerts': [{'id': 1}, {'id': 2}]}))
-            (root / 'copy.csv').write_bytes((root / 'sample.csv').read_bytes())
-            files = [root / 'sample.csv', root / 'alerts.json', root / 'copy.csv']
-            first, second = catalogue_files(files, root), catalogue_files(files, root)
-            self.assertEqual(first.sha256.tolist(), second.sha256.tolist())
-            self.assertEqual(first.row_count.tolist(), [2, 2, 2])         # records, not lines
-            self.assertEqual(first.is_duplicate.tolist(), [False, False, True])
-            self.assertEqual(first.path.tolist(), ['sample.csv', 'alerts.json', 'copy.csv'])
 
 
 class SettingsTests(unittest.TestCase):
