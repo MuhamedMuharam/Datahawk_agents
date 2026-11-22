@@ -12,10 +12,10 @@ real reference tables.
 | `malformed_timestamps.parquet` | 2 raw times are `not-a-time` (their UTC values empty) | 2 × `MALFORMED_TIMESTAMP` = 10% > 5%: halt, exit code 2 |
 | `duplicate_batch.parquet` | the same 20 events sent twice | 40 × `DUPLICATE_EVENT_ID`: halt, exit code 2 |
 
-Run one from the repository root (Windows: `set PYTHONPATH=M1;M2` and `M2\.venv\Scripts\python`):
+Run one from `M2/`, with the environment active (`.venv\Scripts\activate.bat`):
 
 ```bash
-PYTHONPATH=M1:M2 M2/.venv/bin/python -m kestrel_m2.run_batch --check-broken-input M2/broken_inputs/renamed_column.parquet
+python -m kestrel_m2.run_batch --check-broken-input broken_inputs/renamed_column.parquet
 ```
 
 Each run writes its report and quarantine to `M2/output/broken_inputs/<file name>/`, never

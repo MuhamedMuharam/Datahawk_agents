@@ -1,7 +1,7 @@
 """The run-twice test (Task 2): load the full pack twice; no table may change.
 
-Needs PostgreSQL (docker compose up -d postgres). Run from the repository root:
-    PYTHONPATH=M1:M2 python M2/tests/test_idempotency.py
+Needs PostgreSQL (docker compose up -d postgres). Run from M2/, with the environment active:
+    python -m tests.test_idempotency
 Everything happens in a throwaway schema inside one transaction that is rolled back at the end,
 so the real warehouse is never touched. Takes about 5 minutes.
 

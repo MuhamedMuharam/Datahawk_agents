@@ -1,6 +1,6 @@
 """Task 2 storage (warehouse/storage.py): the partitioned Parquet and the footer reader. Fast, small files only.
 
-Run from the repository root:  PYTHONPATH=M1:M2 python -m unittest discover -s M2/tests
+Run from M2/, with the environment active:  python -m unittest discover -s tests
 """
 import unittest
 from pathlib import Path

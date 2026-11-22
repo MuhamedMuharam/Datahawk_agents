@@ -1,6 +1,6 @@
 """Task 3: policies flattened in DuckDB, and the source-file catalogue. Fast, no database needed.
 
-Run from the repository root:  PYTHONPATH=M1:M2 python -m unittest discover -s M2/tests
+Run from M2/, with the environment active:  python -m unittest discover -s tests
 """
 import json
 import unittest
@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 
 import pandas as pd
 
+import kestrel_m2  # noqa: F401  first: it adds M1 (home of kestrel_clean) to the import path
 from kestrel_clean import read
 from kestrel_m2 import config
 from kestrel_m2.beyond_tables.catalog import catalogue_files, source_catalogue

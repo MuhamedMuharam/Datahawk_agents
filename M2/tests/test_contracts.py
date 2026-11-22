@@ -1,9 +1,10 @@
 """Task 1 contracts: the door (records.py), the table checks (tables.py), quarantine.py.
 
 Fast: uses the small files in broken_inputs/ and the pack's small reference files, not the full pack.
-Run from the repository root:  PYTHONPATH=M1:M2 python -m unittest discover -s M2/tests
+Run from M2/, with the environment active:  python -m unittest discover -s tests
 """
 import json
+import os
 import subprocess
 import sys
 import unittest
@@ -12,6 +13,7 @@ from tempfile import TemporaryDirectory
 
 import pandas as pd
 
+import kestrel_m2  # noqa: F401  first: it adds M1 (home of kestrel_clean) to the import path
 from kestrel_clean.config import REJECT_REASONS
 from kestrel_m2 import config
 from kestrel_m2.contracts.quarantine import (PipelineHalted, RejectReason, first_reason,
@@ -175,10 +177,9 @@ class BrokenInputTests(unittest.TestCase):
     """The deliberately broken files make the real command exit with code 2."""
 
     def run_broken_input(self, name, output):
-        env = {'PYTHONPATH': f'{M2.parent / "M1"}:{M2}', 'KESTREL_OUTPUT_DIR': output,
-               'KESTREL_DATA_DIR': str(config.DATA_DIR), 'PATH': ''}
+        env = {**os.environ, 'KESTREL_OUTPUT_DIR': output, 'KESTREL_DATA_DIR': str(config.DATA_DIR)}
         return subprocess.run([sys.executable, '-m', 'kestrel_m2.run_batch', '--check-broken-input',
-                               str(BROKEN_INPUTS / name)], env=env, capture_output=True, text=True)
+                               str(BROKEN_INPUTS / name)], cwd=M2, env=env, capture_output=True, text=True)
 
     def test_each_broken_input_fails_the_expected_way(self):
         expected = {'valid_activity.parquet': (0, 'Passed'),

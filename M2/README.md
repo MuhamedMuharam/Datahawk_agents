@@ -90,99 +90,55 @@ Stop with `docker compose down`; add `-v` to also delete the database and Kafka 
 database once: `docker compose down -v`, then `docker compose up --build -d`. The load stops with
 this instruction if it finds an old table.
 
-## Run locally (Python 3.12 and the notebook kernel)
+## Run locally
 
-M2 uses its own Python **3.12** environment in `M2/.venv`, with its own Jupyter
-kernel. Do not install M2's packages into M1's environment or kernel: M1 must stay
-reproducible, and M2's pinned packages (pyspark-client, confluent-kafka, pandera,
-numpy, pandas) are built for Python 3.12, the version the Docker image uses.
-`M2/.venv/` is ignored by Git. Run every command below from the repository root.
+One Python **3.12** environment, `M2/.venv`, for everything: the commands, the notebooks, and
+M1's code (it holds M1's packages too). One Jupyter kernel, **Kestrel (Python 3.12)**, points at it.
+`.venv/` is ignored by Git.
 
-### macOS / Linux
+### Set up once
 
-```bash
-# 1. Python 3.12 (skip if `python3.12 --version` already works)
-brew install python@3.12            # macOS; on Ubuntu: sudo apt install python3.12 python3.12-venv
-
-# 2. Environment and packages (M1 + M2 pins, plus the notebook tools)
-python3.12 -m venv M2/.venv
-M2/.venv/bin/python -m pip install --upgrade pip
-M2/.venv/bin/python -m pip install -r M2/requirements.txt -r requirements.txt
-
-# 3. Jupyter kernel
-M2/.venv/bin/python -m ipykernel install --user --name kestrel-m2 --display-name "Kestrel M2 (Python 3.12)"
-
-# 4. Checks
-PYTHONPATH=M1:M2 M2/.venv/bin/python -m unittest discover -s M2/tests -v
-docker compose -f M2/docker-compose.yml config --quiet
-```
-
-### Windows (cmd)
+From `M2/`. Windows (cmd):
 
 ```bat
-:: 1. Python 3.12 (skip if `py -3.12 --version` already works), then open a NEW terminal
-winget install -e --id Python.Python.3.12
-py -3.12 --version
-
-:: 2. Environment and packages (M1 + M2 pins, plus the notebook tools)
-py -3.12 -m venv M2\.venv
-M2\.venv\Scripts\python -m pip install --upgrade pip
-M2\.venv\Scripts\python -m pip install -r M2\requirements.txt -r requirements.txt
-
-:: 3. Jupyter kernel
-M2\.venv\Scripts\python -m ipykernel install --user --name kestrel-m2 --display-name "Kestrel M2 (Python 3.12)"
-
-:: 4. Checks
-set PYTHONPATH=M1;M2
-M2\.venv\Scripts\python -m unittest discover -s M2\tests -v
-docker compose -f M2\docker-compose.yml config --quiet
+py -3.12 -m venv .venv
+.venv\Scripts\activate.bat
+python -m pip install -r requirements.txt -r ..\requirements.txt
+python -m ipykernel install --user --name kestrel --display-name "Kestrel (Python 3.12)"
 ```
 
-In PowerShell, use `$env:PYTHONPATH = "M1;M2"` instead of `set PYTHONPATH=M1;M2`.
-`set` only lasts for the current terminal, so repeat it in a new one. If `winget`
-is unavailable, install Python 3.12 from python.org and tick "py launcher".
+macOS / Linux: the same, with `python3.12 -m venv .venv` and `source .venv/bin/activate`.
 
-### Check the kernel
+- No Python 3.12? Windows: `winget install -e --id Python.Python.3.12`; macOS: `brew install python@3.12`.
+- `--name kestrel` replaces any older kernel of that name, so M1's notebooks can use this kernel too.
+  `jupyter kernelspec list` shows every kernel; remove one you no longer need with
+  `jupyter kernelspec remove <name>` (for example `kestrel-m2`).
 
-`jupyter kernelspec list` should now show `kestrel-m2` next to M1's kernel. In VS
-Code or Jupyter, open an M2 notebook and select **Kestrel M2 (Python 3.12)** (reload the
-window if it is not listed). The first cell can confirm it:
+### Every time
 
-```python
-import sys; print(sys.executable)   # ends in M2/.venv/bin/python or M2\.venv\Scripts\python.exe
+Open a terminal in `M2/` and activate the environment (`(.venv)` appears in the prompt):
+
+```bat
+.venv\Scripts\activate.bat
 ```
 
-A kernel is a `kernel.json` pointing at one interpreter, so `where python` /
-`which python` will not show it; that only searches the PATH.
+Then run any of:
 
-## Commands
-
-All from the repository root, with `PYTHONPATH` set as above
-(macOS/Linux: prefix with `PYTHONPATH=M1:M2`; Windows: `set PYTHONPATH=M1;M2` once, and use
-`M2\.venv\Scripts\python` instead of `M2/.venv/bin/python`).
-
-```bash
-# Contracts only (steps 1-5), writes M2/output/, no database needed
-M2/.venv/bin/python -m kestrel_m2.run_batch --no-db
-
-# Everything, including the warehouse (needs PostgreSQL: docker compose up -d postgres)
-M2/.venv/bin/python -m kestrel_m2.run_batch
-
-# A deliberately broken input: exits with code 2 and says why
-M2/.venv/bin/python -m kestrel_m2.run_batch --check-broken-input M2/broken_inputs/renamed_column.parquet
-
-# Unit tests (no database, a few seconds)
-M2/.venv/bin/python -m unittest discover -s M2/tests -v
-
-# The run-twice test (needs PostgreSQL; a throwaway schema; about 5 minutes)
-M2/.venv/bin/python M2/tests/test_idempotency.py
-```
+| Command | What it does | Needs |
+|---|---|---|
+| `python -m kestrel_m2.run_batch` | the whole batch pipeline, steps 1–7 | PostgreSQL (`docker compose up -d postgres`) |
+| `python -m kestrel_m2.run_batch --no-db` | steps 1–6 only (contracts and files), no warehouse | nothing |
+| `python -m kestrel_m2.run_batch --check-broken-input broken_inputs\renamed_column.parquet` | one deliberately broken file: exits with code 2 and says why | nothing |
+| `python -m unittest discover -s tests` | the unit tests, a few seconds | nothing |
+| `python -m tests.test_idempotency` | the run-twice test, about 5 minutes, in a throwaway schema | PostgreSQL |
 
 The other broken inputs are `malformed_timestamps.parquet` and `duplicate_batch.parquet`;
 [broken_inputs/README.md](broken_inputs/README.md) lists what each one breaks.
+The notebooks are in `notebooks/`: open one and pick the **Kestrel (Python 3.12)** kernel.
+
+No `PYTHONPATH` is needed: `kestrel_m2` finds M1's `kestrel_clean` in the repository by itself.
 Inside Docker the same commands run as
-`docker compose run --rm --no-deps pipeline python -m kestrel_m2.run_batch --no-db`
-(paths relative to `/app/M2`).
+`docker compose run --rm --no-deps pipeline python -m kestrel_m2.run_batch --no-db`.
 
 ## Folder layout
 

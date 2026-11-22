@@ -19,7 +19,7 @@ Requirements come from the brief (`Kestrel M2.pdf`) and the course labs. The pla
 
 | ID | Decision | Why | Where |
 |---|---|---|---|
-| S1 | M2 imports M1's `kestrel_clean`; M1's code and outputs are not modified | One source of truth for cleaning: reuse M1, never copy it | `Dockerfile` (build context = repo root), `PYTHONPATH=M1:M2` |
+| S1 | M2 imports M1's `kestrel_clean`; M1's code and outputs are not modified | One source of truth for cleaning: reuse M1, never copy it | `kestrel_m2/__init__.py` adds `M1/` to the import path; `Dockerfile` (build context = repo root) |
 | S2 | The batch pipeline reads only the raw files of the pack; everything else is produced by `run_batch` | Anyone can rebuild every output from a clean clone | `run_batch.py`, `config.DATA_DIR` |
 | S3 | Own Compose project `kestrel-m2`; PostgreSQL on 5434, Adminer on 8081 | Runs next to M1's stack without port or volume clashes | `docker-compose.yml` |
 | S4 | Kafka `apache/kafka:4.4.0` in KRaft mode, two listeners (`kafka:19092` inside, `localhost:9092` outside); auto-create off; `kafka-init` creates the 3 topics with 3 partitions each | The brief's Appendix B topic layout; no topic is created by accident with the wrong partition count | `docker-compose.yml` |
@@ -27,6 +27,7 @@ Requirements come from the brief (`Kestrel M2.pdf`) and the course labs. The pla
 | S6 | Reject reasons are M1's closed list of 11, in M1's priority order; `first_reason()` picks one; PostgreSQL stores them as the `reject_reason` ENUM | The brief: exactly one enum reason per rejected record; the same order as M1, so counts compare | `contracts/quarantine.py`, `warehouse/schema.sql` |
 | S7 | Silver Parquet keeps UTC nanoseconds; `canonical_activity.parquet`, which Spark reads, is written in UTC microseconds and the write fails if precision would be lost | Spark can't read nanoseconds; truncating silently would change data | `run_batch.write_for_spark` |
 | S8 | The work follows the brief's five tasks; each member commits their own work | Individual work is graded from commits | `docs/Kestrel_M2_Plan.pdf` |
+| S9 | One local Python 3.12 environment, `M2/.venv`, with M1's and M2's packages, and one Jupyter kernel `kestrel` ("Kestrel (Python 3.12)") for both milestones' notebooks; commands run from `M2/` as `python -m …` with no `PYTHONPATH` | One environment and one kernel to keep track of; 3.12 is what the Docker image uses and what pyspark-client and confluent-kafka are built for | `README.md` (Run locally), `kestrel_m2/__init__.py` |
 
 ## Task 1 · Contracts
 
