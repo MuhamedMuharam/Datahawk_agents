@@ -8,7 +8,7 @@
 | 1 Contracts | done | [notebooks/01_contracts.ipynb](notebooks/01_contracts.ipynb), [docs/contracts.md](docs/contracts.md) |
 | 2 Warehouse and storage | done | [notebooks/02_warehouse.ipynb](notebooks/02_warehouse.ipynb), [docs/warehouse.md](docs/warehouse.md) |
 | 3 Beyond tables | done | [notebooks/03_beyond_tables.ipynb](notebooks/03_beyond_tables.ipynb), [docs/beyond_tables.md](docs/beyond_tables.md) |
-| 4 Streaming | to do | |
+| 4 Streaming | done | [notebooks/04_streaming.ipynb](notebooks/04_streaming.ipynb), [docs/streaming.md](docs/streaming.md) |
 | 5 Spark analytics | to do | |
 
 Every table and column: [docs/data_dictionary.md](docs/data_dictionary.md).
@@ -44,10 +44,11 @@ any time: the next run writes it again. A halted run writes only `quarantine/` a
 | `quarantine/pandera_failure_cases.csv` | steps 1–5 | Pandera's own report: one row per failed check (empty when nothing failed) |
 | `parquet/activity/event_date=<day>/data_0.parquet` (61 files) | step 6 | the same rows plus `event_date` (the UTC day), one folder per day: the curated activity DuckDB and Spark query directly |
 | `contracts_report.json` | steps 1–5 | `status` (passed or halted), per raw file received / accepted / rejected, rejects per reason |
-| `warehouse_report.json` | step 7 | row count and checksum of each of the 21 warehouse tables (what the run-twice test compares) |
+| `warehouse_report.json` | step 7 | row count and checksum of each of the 22 warehouse tables (what the run-twice test compares) |
 | `catalog/source_catalog.parquet` | step 7 | the source-file catalogue: path, format, size, row count, SHA-256, duplicate flag of the 11 raw files (`dim_source_file`) |
 | `warehouse_failures.csv` | step 7, only on failure | Pandera's report when a warehouse table failed its check and the load was rolled back |
 | `broken_inputs/<file>/` | `--check-broken-input` | the report and quarantine of one broken-input run |
+| `stream/tenant_minute.csv` | `streaming.windows` | the bonus: events and denied tool calls per tenant per one-minute window, from the curated topic |
 | `benchmark/` | notebook 02 only | the same rows as CSV and four Parquet layouts, for the benchmark (about 350 MB) |
 
 ## Run everything with Docker
@@ -62,8 +63,11 @@ docker compose logs pipeline
 
 No `.env` is needed; to change ports or credentials copy `.env.example` to `.env` first.
 Expected: `postgres`, `kafka` and `spark` healthy, `adminer` running, and `kafka-init`,
-`pipeline`, `producer`, `consumer`, `analytics` exited with code 0 (until Tasks 4 and 5 are
-built, the producer, consumer and analytics jobs only check that Kafka and Spark are reachable).
+`pipeline`, `producer`, `consumer`, `windows`, `analytics` exited with code 0. The producer
+replays the stream (about 3 minutes); the consumer starts once the batch load is done, reads the
+stream to EOS and prints `received = curated + rejected`; `windows` then runs the Spark bonus
+(until Task 5 is built, `analytics` only checks that Spark is reachable).
+`docker compose logs consumer` shows what the consumer decided.
 
 | Service | From your laptop | Inside Compose |
 |---|---|---|
@@ -129,7 +133,11 @@ Then run any of:
 | `python -m kestrel_m2.run_batch` | the whole batch pipeline, steps 1–7 | PostgreSQL (`docker compose up -d postgres`) |
 | `python -m kestrel_m2.run_batch --no-db` | steps 1–6 only (contracts and files), no warehouse | nothing |
 | `python -m kestrel_m2.run_batch --check-broken-input broken_inputs\renamed_column.parquet` | one deliberately broken file: exits with code 2 and says why | nothing |
-| `python -m unittest discover -s tests` | the unit tests, a few seconds | nothing |
+| `python -m kestrel_m2.streaming.producer` | replay `stream_events.json` into Kafka at 50 messages a second, then EOS | Kafka (`docker compose up -d kafka kafka-init`) |
+| `python -m kestrel_m2.streaming.consumer --group late-test --offset-reset latest` | the late-start test: a new group with `latest` after the producer finished reads nothing | Kafka |
+| `python -m kestrel_m2.streaming.consumer` | read the stream to EOS: validate, dedup, reject with one reason, write the curated topic and table, then commit | Kafka, PostgreSQL after `run_batch` |
+| `python -m kestrel_m2.streaming.windows` | the bonus: one-minute windows per tenant over the curated topic, in Spark | Spark (`docker compose up -d spark`), the consumer has run |
+| `python -m unittest discover -s tests` | the unit tests, under a minute (the streaming test replays the whole feed) | nothing |
 | `python -m tests.test_idempotency` | the run-twice test, about 5 minutes, in a throwaway schema | PostgreSQL |
 
 The other broken inputs are `malformed_timestamps.parquet` and `duplicate_batch.parquet`;
@@ -154,12 +162,12 @@ M2/
 │  ├─ warehouse/ ✓    [2]  schema.sql · dimensions.py · facts.py · aggregates.py · checks.py · load.py
 │  │                        storage.py (Parquet files on disk, read by DuckDB and Spark)
 │  ├─ beyond_tables/ ✓ [3] policies.py (sandbox_policies.json flattened in DuckDB) · catalog.py (source-file catalogue)
-│  ├─ streaming/      [4]  setup.py (checks Kafka is reachable); planned: producer.py · consumer.py
+│  ├─ streaming/ ✓    [4]  producer.py · consumer.py · curate.py (the decision for one message) · windows.py (bonus, Spark)
 │  └─ run_analytics.py [5] checks Spark is reachable; planned: analytics/ (analyses and metrics)
-├─ notebooks/              01_contracts ✓ · 02_warehouse ✓ · 03_beyond_tables ✓ · planned: 04_streaming · 05_analytics
-├─ tests/                  test_contracts ✓ · test_warehouse ✓ · test_storage ✓ · test_beyond_tables ✓ · test_idempotency ✓ (the run-twice test)
+├─ notebooks/              01_contracts ✓ · 02_warehouse ✓ · 03_beyond_tables ✓ · 04_streaming ✓ · planned: 05_analytics
+├─ tests/                  test_contracts ✓ · test_warehouse ✓ · test_storage ✓ · test_beyond_tables ✓ · test_streaming ✓ · test_idempotency ✓ (the run-twice test)
 ├─ broken_inputs/ ✓   [1]  the deliberately broken files
-├─ docs/                   Kestrel_M2_Plan.pdf ✓ · decisions.md ✓ · data_dictionary.md ✓ · contracts.md ✓ · warehouse.md ✓ · beyond_tables.md ✓
+├─ docs/                   Kestrel_M2_Plan.pdf ✓ · decisions.md ✓ · data_dictionary.md ✓ · contracts.md ✓ · warehouse.md ✓ · beyond_tables.md ✓ · streaming.md ✓
 └─ output/                 generated (see above)
 ```
 

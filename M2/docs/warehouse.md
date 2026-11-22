@@ -181,7 +181,7 @@ already exists is updated, not added again: that is why a second load changes no
 ## 7 · Idempotency: the run-twice test
 
 `tests/test_idempotency.py` loads the full pack twice into a throwaway schema and compares, for
-each of the 21 tables, its row count and a checksum of all its rows. It also recomputes fact
+each of the 22 tables, its row count and a checksum of all its rows. It also recomputes fact
 counts, token and cost sums, durations and aggregate totals in pandas, and checks that a broken
 row halts the load and leaves every table as it was.
 
@@ -199,10 +199,10 @@ SELECT count(*), md5(string_agg(t::text, '' ORDER BY <natural key>)) FROM <table
 `t::text` writes a whole row as one line of text, `string_agg` joins every row of the table into
 one long text (in key order, so the order never changes), and `md5` turns that into one
 fingerprint. Two loads give the same fingerprint only if every value of every row is the same, so
-21 counts and 21 fingerprints compared before and after prove the second load changed nothing,
+22 counts and 22 fingerprints compared before and after prove the second load changed nothing,
 without comparing 1.2 million rows one by one.
 
-**Result: passed.** All 21 tables are identical after the second load.
+**Result: passed.** All 22 tables are identical after the second load (`stream_activity`, filled only by the stream consumer, is empty in this test).
 
 ## 8 · Results on the pack
 
@@ -296,7 +296,7 @@ machine:
 | 4 | a SQL join: fact → `dim_policy` → `policy_allowed_tool` | `tl_code_exec` under the analytics policy: 183 violations under v1, 0 under v2 | "was this allowed then?" in one join |
 | 5 | three queries | the 11 catalogue rows; a tool call traced to its file and line; one rejected record per reason with its raw payload | lineage |
 | 6 | `EXPLAIN ANALYZE` with the index dropped (inside a rolled-back transaction), then with it | 40 ms sequential scan against 0.06 ms index-only scan | what an index buys |
-| 7 | `load_warehouse()` a second time | 21 tables, same counts and checksums | idempotency |
+| 7 | `load_warehouse()` a second time | 22 tables, same counts and checksums | idempotency |
 | 8 | the folder list; the two questions written out; the one-day question on the folder; `files_scanned()` | 61 folders; the one-day answer; 1 of 61 files opened for a day, 61 of 61 for the whole table | partition pruning |
 | 9 | `storage.benchmark()` with the two questions | the five-layout table | CSV against Parquet |
 | 10 | `storage.row_groups()` on the unsorted and sorted files | 15 March in all 10 row groups unsorted, 1 of 12 sorted | why step 6 sorts by time |

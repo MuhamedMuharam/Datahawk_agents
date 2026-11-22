@@ -88,7 +88,7 @@ class SettingsTests(unittest.TestCase):
     def test_natural_keys_topics_and_paths(self):
         self.assertEqual(config.TABLE_KEYS['dim_agent'], ('agent_id', 'release_version'))
         self.assertEqual(config.TABLE_KEYS['dim_policy'], ('sandbox_profile_id', 'policy_version'))
-        self.assertEqual(len(config.WAREHOUSE_KEYS), 21)
+        self.assertEqual(len(config.WAREHOUSE_KEYS), 22)
         self.assertEqual(config.TOPICS, ('kestrel.agent.events', 'kestrel.agent.events.curated',
                                          'kestrel.agent.events.rejected'))
         self.assertEqual(config.CURATED_COLUMNS, (*CANONICAL_COLUMNS, 'event_date'))

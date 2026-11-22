@@ -42,7 +42,11 @@ TOPICS = (RAW_TOPIC, CURATED_TOPIC, REJECTED_TOPIC)
 KAFKA_PARTITIONS = 3
 KAFKA_KEY = "session_id"
 CONSUMER_GROUP = os.environ.get("KAFKA_CONSUMER_GROUP", "datahawk-consumer")
+STREAM_FILE = "stream_events.json"            # the live feed the producer replays
+STREAM_RATE = float(os.environ.get("STREAM_RATE", "50"))   # messages per second; 0 = as fast as possible
+WATERMARK_S = 60                              # Appendix B: 60 s lateness on event_time
 SPARK_REMOTE = os.environ.get("SPARK_REMOTE", "sc://localhost:15002")
+SPARK_KAFKA_BOOTSTRAP = os.environ.get("SPARK_KAFKA_BOOTSTRAP", "kafka:19092")   # Spark runs inside Docker
 ANALYTICS_PREFIX = "analytics_"
 
 # Natural keys: the conflict target of every warehouse upsert (never M1's replace load).
@@ -61,6 +65,7 @@ TABLE_KEYS = {
     "fact_sandbox_decision": ("source_file_id", "source_line"),
     "fact_siem_alert": ("alert_id",),
     "fact_rejected_record": ("source_file_id", "source_line", "record_id"),
+    "stream_activity": ("event_id",),            # Task 4: the curated stream, written by the consumer
     "agent_daily_behaviour": ("date_key", "agent_id", "release_version"),
     "tenant_risk_metrics": ("date_key", "tenant_id"),
     "policy_violation_metrics": ("date_key", "sandbox_profile_id", "policy_version"),

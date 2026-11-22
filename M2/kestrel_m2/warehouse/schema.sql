@@ -305,6 +305,42 @@ CREATE TABLE IF NOT EXISTS fact_rejected_record (
 );
 
 -- ============================================================================================
+-- The curated stream (Task 4): one row per event the Kafka consumer accepted from
+-- stream_events.json, normalised by M1's rules. Its rejects go to fact_rejected_record.
+-- event_id is the key: a message read twice (at-least-once) is written once.
+-- ============================================================================================
+CREATE TABLE IF NOT EXISTS stream_activity (
+    event_id        text PRIMARY KEY,
+    session_id      text NOT NULL,
+    sequence_number integer NOT NULL CHECK (sequence_number > 0),
+    event_type      text NOT NULL,
+    tenant_id       text NOT NULL REFERENCES dim_tenant,    -- canonical tenant
+    agent_id        text NOT NULL,
+    release_version text NOT NULL,                          -- without the 'v' prefix
+    agent_sk        bigint NOT NULL REFERENCES dim_agent,
+    sandbox_profile_id text,
+    policy_version_applied integer,                         -- policy in force at event_time_utc
+    sandbox_instance_id text NOT NULL,
+    status          text NOT NULL,
+    event_time_utc  timestamptz NOT NULL,
+    ingest_time_utc timestamptz NOT NULL,
+    lateness_s      double precision NOT NULL,
+    is_late         boolean NOT NULL,                       -- lateness_s > 10
+    latency_ms bigint, turn_index integer, model_id text, content_source text,
+    injection_indicators text, input_tokens bigint, output_tokens bigint, finish_reason text,
+    tool_id text, tool_version text, finished_at_utc timestamptz, retry_number integer,
+    error_class text, target_resource text, bytes_out bigint,
+    task_id text, task_category text, expected_tool_categories text,
+    quality_flags   text NOT NULL,                          -- M1's flags, '|'-separated, '' if none
+    date_key        integer NOT NULL REFERENCES dim_date,
+    time_key        integer NOT NULL REFERENCES dim_time,
+    source_file_id  bigint NOT NULL REFERENCES dim_source_file,
+    source_line     bigint NOT NULL CHECK (source_line > 0), -- position in stream_events.json
+    kafka_partition integer NOT NULL,                       -- where it was read in the raw topic
+    kafka_offset    bigint NOT NULL
+);
+
+-- ============================================================================================
 -- Aggregates: SQL over the facts, rebuilt for every date of the load (delete, then insert).
 -- ============================================================================================
 

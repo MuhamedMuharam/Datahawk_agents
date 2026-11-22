@@ -263,7 +263,13 @@ class IncidentLabel(Record):
 
 
 class StreamEvent(ActivityEvent):
-    """A Kafka message (Task 4): an activity event with the raw text already removed."""
+    """A Kafka message (Task 4): an activity event with the raw text already removed.
+
+    A JSON message may leave out an empty field instead of writing null. For status that is the
+    same as null, which M1 derives (the batch file always has the column, so it can only be null).
+    """
+    status: str | None = None
+
     @model_validator(mode='after')
     def no_raw_text(self):
         if self.stated_goal:

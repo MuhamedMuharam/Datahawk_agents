@@ -16,7 +16,9 @@ x-python: &python
     KAFKA_CURATED_TOPIC: ${KAFKA_CURATED_TOPIC:-kestrel.agent.events.curated}
     KAFKA_REJECTED_TOPIC: ${KAFKA_REJECTED_TOPIC:-kestrel.agent.events.rejected}
     KAFKA_CONSUMER_GROUP: ${KAFKA_CONSUMER_GROUP:-datahawk-consumer}
+    STREAM_RATE: ${STREAM_RATE:-50}
     SPARK_REMOTE: sc://spark:15002
+    SPARK_KAFKA_BOOTSTRAP: kafka:19092
   volumes:
     - ${KESTREL_DATA_HOST_DIR:-../kestrel-telemetry-pack-v1}:/data/raw:ro
     - ./output:/app/M2/output
@@ -120,18 +122,27 @@ services:
 
   producer:
     <<: *python
-    command: [python, -m, kestrel_m2.streaming.setup]
+    command: [python, -m, kestrel_m2.streaming.producer]
     depends_on:
       kafka-init:
         condition: service_completed_successfully
 
   consumer:
     <<: *python
-    command: [python, -m, kestrel_m2.streaming.setup]
+    command: [python, -m, kestrel_m2.streaming.consumer]
     depends_on:
       kafka-init:
         condition: service_completed_successfully
       pipeline:
+        condition: service_completed_successfully
+
+  windows:
+    <<: *python
+    command: [python, -m, kestrel_m2.streaming.windows]
+    depends_on:
+      spark:
+        condition: service_healthy
+      consumer:
         condition: service_completed_successfully
 
   analytics:

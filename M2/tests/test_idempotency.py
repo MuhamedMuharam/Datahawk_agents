@@ -6,7 +6,7 @@ Everything happens in a throwaway schema inside one transaction that is rolled b
 so the real warehouse is never touched. Takes about 5 minutes.
 
 It checks:
-  1. run twice: every one of the 21 tables has the same row count and checksum after the
+  1. run twice: every one of the 22 tables has the same row count and checksum after the
      second load (the checksum covers every column, ids and arrays included)
   2. the warehouse agrees with pandas: fact counts, token/cost sums, durations, aggregates
   3. a broken row halts the load and leaves every table as it was
@@ -92,7 +92,7 @@ def run_twice():
                 second, _ = load_warehouse(connection, silver, canonical)
                 changed = [t for t in first['tables'] if first['tables'][t] != second['tables'][t]]
                 assert not changed, f'the second load changed {changed}'
-                print('1. run twice: all 21 tables have the same row count and checksum')
+                print('1. run twice: all 22 tables have the same row count and checksum')
 
                 # 2. Agrees with pandas.
                 check_against_pandas(connection, silver, canonical)

@@ -52,6 +52,8 @@ in force at the fact's own `event_time_utc`, null if the agent's profile has no 
 | `fact_siem_alert` | alert | `alert_id` | severity, technique, source IP, destination; `flow_id`/`session_id` of the matched flow (null if unmatched), `match_status` (M1's correlation window) |
 | `fact_rejected_record` | rejected record | `(source_file_id, source_line, record_id)` | `reason` (enum), `raw_payload` (JSONB, the record as it arrived), event type, and whatever context could be read. `record_id` is `''` when the record had no id; ids are not foreign keys, so an unknown agent stays representable |
 
+| `stream_activity` | event accepted from the Kafka stream (Task 4) | `event_id` | the curated stream: the activity fields normalised by M1's rules (UTC `event_time_utc`, `ingest_time_utc`, `lateness_s`, `is_late`; canonical tenant; version without `v`; derived status; `quality_flags`), the context keys of the facts (`agent_sk`, `sandbox_profile_id`, `policy_version_applied`, `date_key`, `time_key`, `source_file_id`, `source_line`) and where it was read (`kafka_partition`, `kafka_offset`). No `stated_goal`: it never goes on the stream. Its rejects are in `fact_rejected_record` with `stream_events.json`'s `source_file_id` |
+
 Fact counts on the pack: 100,000 sessions; 409,085 turns; 320,016 tool calls; 42,308 flows;
 183,477 audit decisions; 3,754 alerts; 11,313 rejected records. Session event counts plus the
 flow, audit and alert facts add up to the 1,156,592 canonical events.
@@ -81,7 +83,14 @@ Counts, not rates: each analysis states its own denominator.
 | Missing token counts | null, excluded from sums (effect on cost shown in Task 5) | a 0 would understate cost |
 | Policy validity | declared dates kept; effective window used for joins | the brief: validity dates as ordinary columns; joins need non-overlapping windows |
 | Loads | upsert on the natural key; aggregates delete-then-insert by date; one transaction | running twice changes nothing (run-twice test) |
-| Raw text on Kafka | `stated_goal` never goes on the stream (Task 4) | the brief: operational metadata and indicators only |
+| Raw text on Kafka | `stated_goal` is dropped by the producer, not hashed; the consumer's `StreamEvent` refuses a message that still has it | the brief: operational metadata and indicators only; no metric needs the text |
+| Stream rules | M1's activity rules, one message at a time, with the batch's reason priority | one set of rules; `tests/test_streaming.py` compares them with M1's batch on the same records |
+| Stream dedup | an `event_id` is decided once; later copies are `DUPLICATE_EVENT_ID` | the feed is in `ingest_time` order and a session stays in one partition, so the first copy is the earliest |
+| Watermark | per partition: newest accepted `event_time` − 60 s; older records are `LATE_BEYOND_WATERMARK`. Late up to 60 s is accepted (`is_late` when > 10 s) | Appendix B; per partition, the result does not depend on reading speed |
+| Orphans on the stream | a non-start event waits for its session's start; `ORPHAN_EVENT` once the watermark passes it, or at EOS | a start can arrive a fraction of a second after its first turn |
+| Missing status on the stream | treated as null, so M1 derives it; the rule is learned from the accepted batch data | a JSON message may leave out an empty field |
+| Delivery | at-least-once: topics flushed and both tables written before the offset is committed; a message already in the warehouse is skipped | the brief: offsets committed after the write; a re-read never writes twice |
+| EOS | a control record, sent to every partition, never counted as accepted or rejected | the consumer must know each partition is finished |
 | Labels | `incident_labels.csv` is read once, in Task 5, to score detection rules; never a feature | held-out ground truth |
 
 ## 6 · The curated activity as files
@@ -102,10 +111,12 @@ Settings come from environment variables or `M2/.env` (template: `.env.example`)
 `kestrel_m2/config.py`: `POSTGRES_*` or `DATABASE_URL`, `KAFKA_BOOTSTRAP`, `SPARK_REMOTE`,
 `KESTREL_DATA_DIR`, `KESTREL_OUTPUT_DIR`, host ports. Never commit a real `.env`.
 
-| Kafka topic | Use | Partitions | Key |
-|---|---|---|---|
-| `kestrel.agent.events` | raw replay of `stream_events.json` | 3 | `session_id` |
-| `kestrel.agent.events.curated` | accepted, normalised events | 3 | `session_id` |
-| `kestrel.agent.events.rejected` | rejected events with one reason | 3 | `session_id` when known |
+| Kafka topic | Use | Partitions | Key | Value |
+|---|---|---|---|---|
+| `kestrel.agent.events` | raw replay of `stream_events.json` | 3 | `session_id` | the element as JSON without `stated_goal` (broken elements as their text); headers `source_file`, `source_line`; EOS once on each partition |
+| `kestrel.agent.events.curated` | accepted, normalised events | 3 | `session_id` | the `stream_activity` event fields (ISO-8601 UTC times) + `source_file`, `source_line` |
+| `kestrel.agent.events.rejected` | rejected events with one reason | 3 | `session_id` when known | `source_file`, `source_line`, `record_id`, `reason`, `raw_payload` (the message as it arrived) |
 
-Consumer group `datahawk-consumer`; offsets committed after the write (Task 4).
+Consumer group `datahawk-consumer`, `auto.offset.reset=earliest`, `enable.auto.commit=false`;
+offsets committed after the write (Task 4). Producer pace `STREAM_RATE` (messages per second,
+default 50). Spark reaches Kafka at `SPARK_KAFKA_BOOTSTRAP` (`kafka:19092`, inside Docker).

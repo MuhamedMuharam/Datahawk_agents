@@ -156,10 +156,12 @@ def fact_siem_alert(events, silver):
 
 # --- rejected records -------------------------------------------------------------------------
 
+ACTIVITY_FILES = ('agent_activity.parquet', 'stream_events.json')   # same record shape (the stream: Task 4)
 EVENT_TYPE_OF_FILE = {'network_flows.csv': 'network_flow', 'sandbox_audit.log': 'sandbox_decision',
-                      'siem_alerts.json': 'siem_alert'}    # agent_activity: the record's own event_type
-TIME_FIELD_OF_FILE = {'agent_activity.parquet': 'event_time', 'network_flows.csv': 'flow_time',
-                      'sandbox_audit.log': 'log_time', 'siem_alerts.json': 'detected_at'}
+                      'siem_alerts.json': 'siem_alert'}    # activity files: the record's own event_type
+TIME_FIELD_OF_FILE = {'agent_activity.parquet': 'event_time', 'stream_events.json': 'event_time',
+                      'network_flows.csv': 'flow_time', 'sandbox_audit.log': 'log_time',
+                      'siem_alerts.json': 'detected_at'}
 
 
 def raw_time(source_file, values):
@@ -171,7 +173,7 @@ def raw_time(source_file, values):
         except ValueError:
             safe.append(None)
     safe = pd.Series(safe, index=values.index)
-    if source_file == 'agent_activity.parquet':
+    if source_file in ACTIVITY_FILES:
         return clean.parse_activity_timestamp(safe)[0]
     if source_file == 'sandbox_audit.log':
         return clean.parse_audit_time(safe)
@@ -201,7 +203,7 @@ def fact_rejected_record(silver, sessions, agents, source_ids):
         mask = rejects.source_file.eq(source)
         if mask.any():
             out.loc[mask, 'event_type'] = (text('event_type')[mask].fillna('unknown')
-                                           if source == 'agent_activity.parquet' else EVENT_TYPE_OF_FILE[source])
+                                           if source in ACTIVITY_FILES else EVENT_TYPE_OF_FILE[source])
             values = raw.loc[mask, field] if field in raw else pd.Series(None, index=raw.index[mask])
             out.loc[mask, 'event_time_utc'] = raw_time(source, values)
     out['date_key'], out['time_key'] = keys_of(out.event_time_utc)

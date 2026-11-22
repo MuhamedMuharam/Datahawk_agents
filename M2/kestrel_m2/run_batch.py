@@ -163,7 +163,7 @@ def main():
     from .warehouse.load import load_warehouse, publish_report
     engine = create_engine(config.DATABASE_URL)
     try:
-        with engine.begin() as connection:   # one transaction: all 21 tables or none
+        with engine.begin() as connection:   # one transaction: all 22 tables or none
             report, catalogue = load_warehouse(connection, silver, canonical)
     except PipelineHalted as halt:            # rolled back; the contract outputs stay as they are
         halt.failures.to_csv(config.OUTPUT_DIR / 'warehouse_failures.csv', index=False)
