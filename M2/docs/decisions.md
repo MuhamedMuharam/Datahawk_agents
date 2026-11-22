@@ -13,6 +13,7 @@ Requirements come from the brief (`Kestrel M2.pdf`) and the course labs. The pla
 | W | Task 2 · Warehouse |
 | P | Task 2 · Parquet and DuckDB |
 | B | Task 3 · Beyond tables |
+| K | Task 4 · Streaming (Kafka) |
 | L | Open items for later tasks |
 
 ## Setup
@@ -59,7 +60,7 @@ Requirements come from the brief (`Kestrel M2.pdf`) and the course labs. The pla
 | W2 | Every table has a declared natural key, used as the upsert target; nothing is ever replaced wholesale | The brief: idempotent loads keyed on a declared natural key | `config.TABLE_KEYS`, `config.POLICY_LIST_KEYS` |
 | W3 | One transaction per load: `COPY` into a temporary staging table, then `INSERT … ON CONFLICT (natural key) DO UPDATE`; aggregates delete the load's dates, then insert; an advisory lock stops two loads at once | The brief: upsert or delete-then-insert-partition semantics. A failure anywhere leaves every table as it was | `warehouse/load.py` |
 | W4 | A Pandera check runs before every table write. It is built from the table's definition in PostgreSQL (columns, types, NOT NULL, keys, foreign keys) | The curated → warehouse boundary of the brief. Columns are declared once, in `schema.sql`, so the check can't disagree with the table | `warehouse/checks.py` |
-| W5 | Run-twice test: load the full pack twice into a throwaway schema and compare `count(*)` and `md5(string_agg(row::text ORDER BY natural key))` for all 21 tables; also compare the facts with pandas, and check that a broken row changes nothing | The brief's run-twice idempotency test | `tests/test_idempotency.py` |
+| W5 | Run-twice test: load the full pack twice into a throwaway schema and compare `count(*)` and `md5(string_agg(row::text ORDER BY natural key))` for all 22 tables; also compare the facts with pandas, and check that a broken row changes nothing | The brief's run-twice idempotency test | `tests/test_idempotency.py` |
 | W6 | `agent_sk` and `source_file_id` are identity columns: the database assigns them on first insert and the load reads them back; a rerun keeps them. Every other table uses its natural key | Keep both: the natural key finds the row, the integer key joins fast; ids must not change between runs | `schema.sql`, `load.py` |
 | W7 | `dim_tenant` holds real tenants only; an alias maps to its tenant (M1's `tn_004 → tn_003`) | One row per real tenant | `dimensions.dim_tenant` |
 | W8 | `dim_policy` keeps the source's `valid_from`/`valid_to` **and** M1's resolved, non-overlapping window `effective_from`/`effective_to`, which the joins use | The brief: validity dates kept as ordinary columns. Research v2 says it ends on 1 February, but v3 starts on 25 January: both facts are kept | `dimensions.dim_policy`, `schema.sql` |
@@ -97,10 +98,29 @@ Requirements come from the brief (`Kestrel M2.pdf`) and the course labs. The pla
 | B4 | The DuckDB tables must equal M1's pandas flattening row for row | Two flattenings of one file must agree; the warehouse tables loaded from DuckDB are identical, by checksum, to those loaded from M1's | `tests/test_beyond_tables.py`, notebook 03 section 4 |
 | B5 | The catalogue lives in `beyond_tables/catalog.py` and runs first in every load (W10); `row_count` counts records the way each format defines them, not lines | Facts need their `source_file_id` when they are loaded; a CSV field can hold a line break | `beyond_tables/catalog.py` |
 
+## Task 4 · Streaming
+
+| ID | Decision | Why | Where |
+|---|---|---|---|
+| K1 | Task 4 in `streaming/`, four files with one job each: `producer.py` (replay), `curate.py` (the decision for one message), `consumer.py` (read, write, commit), `windows.py` (the Spark bonus). They replace the reachability check `setup.py` | One file, one job; the rules in `curate.py` can be tested without Kafka | `kestrel_m2/streaming/` |
+| K2 | The producer sends one element per message in file order, keyed by `session_id`, at a fixed pace (`STREAM_RATE`, default 50/s). A broken element goes out as its text, keyed by the `session_id` found in it | Appendix B: keyed by session so one session keeps its order; the consumer, not the producer, decides what is invalid | `producer.to_message` |
+| K3 | `stated_goal` is dropped before Kafka, not hashed; every other field is metadata or an indicator | The brief: no raw prompt or response text on the stream. No metric uses `stated_goal` (goal drift compares tool categories), so a hash would carry nothing | `producer.RAW_TEXT_FIELDS`, `records.StreamEvent` (C16) |
+| K4 | Each message carries `source_file` and `source_line` (position in the array, from 1) as Kafka headers; they key `fact_rejected_record` with `stream_events.json`'s `source_file_id` | The pointer back to the raw source survives, and the value stays exactly the record | `producer.replay`, `consumer.Warehouse` |
+| K5 | EOS is sent to every partition; the consumer stops once EOS has arrived on all of them (or after `--idle-timeout`, 30 s, with nothing to read). EOS is validated with `EosRecord` and is not a record: received = curated + rejected counts the 9,574 events | A keyed EOS would reach one partition only; the consumer must know each partition is finished | `producer.replay`, `curate.Curator.receive`, `consumer.run` |
+| K6 | The consumer applies M1's activity rules to one record at a time, with M1's parsers, reference tables from the batch silver, and the reason priority of S6; a door failure that also names an unknown agent or tenant gets that reason, as in the batch | One set of rules for batch and stream; checked against M1's `clean_activity` on the same records | `curate.py`, `tests/test_streaming.py` |
+| K7 | A missing field in a message is treated as null; for `status` that means M1's derivation, learned once from the accepted batch data (every turn is `ok`) | JSON may leave out an empty field. Learned from the stream file, the 43 invalid `fine` statuses would make the rule undecidable and reject 40 good turns | `records.StreamEvent.status`, `curate.References` |
+| K8 | Dedup: an `event_id` is decided once; any later copy is `DUPLICATE_EVENT_ID` | The dataset convention (earliest `ingest_time` wins): the feed is in `ingest_time` order and a session stays in one partition | `curate.Curator.decided` |
+| K9 | Watermark: per partition, the newest accepted `event_time` minus 60 s; an older record is `LATE_BEYOND_WATERMARK`. Late by up to 60 s is accepted, with `is_late` when more than 10 s | Appendix B: 60 s lateness on `event_time`. Per partition, the decision does not depend on how fast the consumer reads each partition | `curate.Curator.newest` |
+| K10 | A non-start event whose session has no accepted start yet waits; it is decided when its start is accepted, or is `ORPHAN_EVENT` once the watermark passes it or at EOS. An event already past the watermark does not wait | 38 turns reach Kafka a fraction of a second before their own `session.start`; rejecting them at once would make false orphans | `curate.Curator.waiting` |
+| K11 | At-least-once: per batch of up to 500 messages, flush the curated and rejected topics, write both tables in one transaction with the warehouse's `write_table`, then commit the offsets synchronously (`enable.auto.commit=false`); never past a waiting message | The brief: offsets committed after the write succeeds. A crash before the commit only makes the batch be read again | `consumer.run`, `consumer.commit` |
+| K12 | Reading a message twice never writes it twice: a message whose `source_line` is already in the warehouse is skipped, both tables are keyed (`ON CONFLICT DO NOTHING`), and the consumer's memory is read back from the warehouse at start | At-least-once delivers some messages more than once; a restarted consumer must carry on | `consumer.Warehouse.restore` |
+| K13 | The curated table is `stream_activity` (one row per accepted event, key `event_id`), with the same context keys as the facts: `agent_sk`, `policy_version_applied`, `date_key`, `time_key`, `source_file_id`, `source_line`, plus the Kafka partition and offset | The brief: accepted records to the curated topic and table; keys and lineage as every fact has them | `schema.sql`, `consumer.Warehouse.curated_rows` |
+| K14 | Stream rejects are built by the batch's own `facts.fact_rejected_record()`; `stream_events.json` is read like `agent_activity.parquet` | The same columns and context as every other reject | `facts.ACTIVITY_FILES` |
+| K15 | The consumer uses `auto.offset.reset=earliest`; the late-start test also runs a new group with `latest` | `latest` started after the producer finished reads nothing and raises no error (Lab 7) | `consumer.main`, notebook 04 section 3 |
+| K16 | Bonus window in Spark on the curated topic: `withWatermark` 60 s, `dropDuplicatesWithinWatermark(event_id)`, tumbling one-minute windows per tenant (events, denied tool calls), `availableNow` into the memory sink in complete mode, checked against SQL over `stream_activity` | Lab 7's streaming pattern; at-least-once can repeat a curated message; complete mode keeps the last windows that append mode would not yet emit | `streaming/windows.py` |
+
 ## Open items for later tasks
 
 | ID | Item | Task |
 |---|---|---|
-| L1 | Stream rejects need a source pointer: `stream_events.json` as `source_file_id`, the position in the feed as `source_line`, so they fit `fact_rejected_record`'s key | 4 |
-| L2 | The producer strips `stated_goal` (C16); record here whether it is dropped or replaced by a hash | 4 |
 | L3 | Metric comparisons with M1 use the same population as M1 (C11) | 5 |
