@@ -14,6 +14,7 @@ Requirements come from the brief (`Kestrel M2.pdf`) and the course labs. The pla
 | P | Task 2 · Parquet and DuckDB |
 | B | Task 3 · Beyond tables |
 | K | Task 4 · Streaming (Kafka) |
+| X | Task 5 · Spark analytics |
 | L | Open items for later tasks |
 
 ## Setup
@@ -68,7 +69,7 @@ Requirements come from the brief (`Kestrel M2.pdf`) and the course labs. The pla
 | W10 | `dim_source_file` is the source-file catalogue: one row per raw file of the pack (11), with path, format, size, row count, SHA-256, `is_duplicate`, first `ingested_at`; natural key `(path, sha256)`, `ON CONFLICT DO NOTHING`. Every fact has `source_file_id` and `source_line` | The brief: a pointer back to the raw source file must survive into the warehouse; Task 3 asks for this catalogue. Only raw files: they are what the warehouse is built from, and they don't change between runs | `beyond_tables/catalog.py`, `load.py` |
 | W11 | Facts carry agent_id, release_version, agent_sk, sandbox_profile_id, policy_version_applied, date_key, time_key, event_time_utc, source_file_id, source_record_id, source_line | The brief: facts carry the version applied; stable ids and a pointer to the raw file survive | `facts.CONTEXT` |
 | W12 | Each fact's `policy_version_applied` comes from M1's `_effective_version` at the fact's own time, SIEM alerts included | "Was this allowed then?" is one join; M1's logic reused | `facts.with_context` |
-| W13 | Unknown sandbox profile → `policy_version_applied` and `is_policy_violation` stay null (15,868 tool calls), not counted as allowed | No policy is invented; unknown ≠ allowed | `facts.py`, `aggregates.py` |
+| W13 | Unknown sandbox profile → `policy_version_applied` and `is_policy_violation` stay null (15,953 tool calls), not counted as allowed | No policy is invented; unknown ≠ allowed | `facts.py`, `aggregates.py` |
 | W14 | `fact_sandbox_decision` key = `(source_file_id, source_line)`; `fact_rejected_record` key = `(source_file_id, source_line, record_id)`, with `''` when a record has no id | Audit lines and some rejects have no id of their own; the line pointer is stable | `schema.sql` |
 | W15 | `fact_session.trace_complete` = at least one turn and no gap in the sequence; "has a terminal event" is its own column | The trace-completeness metric applies Appendix A's terminal filter explicitly | `facts.fact_session` |
 | W16 | Dimensions carry their descriptive columns: agent name, model, owner team, autonomy level, max tool calls, launch date, deprecated; tenant onboarded_at, is_active; tool owner team. The tenant's security contact (an e-mail address) is left out | The words analyses filter and group by belong in dimensions; no analysis needs the e-mail | `dimensions.py`, `schema.sql` |
@@ -119,8 +120,23 @@ Requirements come from the brief (`Kestrel M2.pdf`) and the course labs. The pla
 | K15 | The consumer uses `auto.offset.reset=earliest`; the late-start test also runs a new group with `latest` | `latest` started after the producer finished reads nothing and raises no error (Lab 7) | `consumer.main`, notebook 04 section 3 |
 | K16 | Bonus window in Spark on the curated topic: `withWatermark` 60 s, `dropDuplicatesWithinWatermark(event_id)`, tumbling one-minute windows per tenant (events, denied tool calls), `availableNow` into the memory sink in complete mode, checked against SQL over `stream_activity` | Lab 7's streaming pattern; at-least-once can repeat a curated message; complete mode keeps the last windows that append mode would not yet emit | `streaming/windows.py` |
 
+## Task 5 · Spark analytics
+
+| ID | Decision | Why | Where |
+|---|---|---|---|
+| X1 | Spark reads the warehouse tables over JDBC (temp views of the same name); the big activity side of A1 and A5 comes from the partitioned Parquet of Task 2. The three biggest facts are read over 4 JDBC connections, split on `date_key` | Only the warehouse has every fact with its policy version, agent version and violation flags (the Parquet has 22 canonical columns, no `agent_id`). A Parquet scan in the explained plan shows column pruning and pushed filters (Lab 7) | `analytics/run.py` (`read_table`, `load_views`), `dataframe_analyses.activity` |
+| X2 | Every result is collected with `toPandas()` and written with the warehouse's `write_table` into its own `analytics_*` table, defined with a natural key in `analytics/schema.sql`; all eleven in one transaction, each emptied then filled | The results are small (at most 20,519 rows); the same keyed, Pandera-checked load as every warehouse table; a rerun gives the same tables, a failure changes none | `run.persist_all`, `analytics/schema.sql`, `config.ANALYTICS_KEYS` |
+| X3 | Percentiles with `percentile_approx(col, array(0.5, 0.95), 10000)`: relative error 1/10,000 | Appendix A: name the function and its error. Explains the 0.06% gap with M1's exact p95 | `config.PERCENTILE_ACCURACY` |
+| X4 | Skew response: broadcast `dim_agent` in A1's join on the agent key (`F.broadcast`), measured before and after (partition shares, time best of 3, both plans) | `ag_004` makes 50.9% of tool calls; a sort-merge join puts 26.8% of A1's rows in one of 200 partitions. Spark cannot broadcast a JDBC table on its own (no size estimate), so the hint is needed | `dataframe_analyses.a01`, `run.skew`, `output/analytics/` |
+| X5 | A6 ranks only agents with at least 100 terminal sessions | A p95 over a handful of sessions is noise | `config.A06_MIN_SESSIONS` |
+| X6 | Missing token counts are null-excluded (as M1); metric 11 also shows the null-as-zero cost (+32.19 USD) | A missing count is unknown, not zero | `metrics.metric_11` |
+| X7 | Detection rules, declared before the labels are read: R1 denied `setuid`/`ptrace`; R2 an injection-indicator turn followed by a tool-policy or egress violation; R3 a matched SIEM alert. `incident_labels.csv` is read once, at the end, only to score them; positive = `confirmed_rogue` | The brief: labels are held out and never a feature; a test checks the rules never mention them | `sql_analyses.DETECTION_RULES`, `score_with_labels`, `tests/test_analytics.py` |
+| X8 | A8's week is the ISO week in UTC (`date_trunc('week')`, Monday); a week is compared only with the week just before it, and ranked only when both have at least 100 tool calls with a known policy | A rate over a few calls swings wildly; a gap week is not "the week before" | `sql_analyses.A08`, `config.A08_MIN_TOOL_CALLS` |
+| X9 | Metric populations follow M1 (L3): terminal sessions for 1, 2 and 8; the policy-violation rate over calls with a known policy (W13), also shown over all calls; failed = `failure` or `timeout` (denied is a policy outcome); blast radius shown for flagged and for labelled rogue sessions | Values comparable with M1 and with the reference, every choice visible | `analytics/metrics.py` |
+| X10 | A1 counts a session's tool calls on the session's start day | "Daily session volume" is per start day; the rate then belongs to the same sessions | `dataframe_analyses.a01` |
+
 ## Open items for later tasks
 
 | ID | Item | Task |
 |---|---|---|
-| L3 | Metric comparisons with M1 use the same population as M1 (C11) | 5 |
+| L3 | Metric comparisons with M1 use the same population as M1 (C11). Done: X9 | 5 |

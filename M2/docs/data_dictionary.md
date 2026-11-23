@@ -79,8 +79,8 @@ Counts, not rates: each analysis states its own denominator.
 | Quarantine or halt | a bad row is quarantined; a broken batch or >5% invalid records in a file halts | a broken source must not be loaded row by row |
 | Tool finished before it started | kept with M1's flag `FINISHED_BEFORE_START` (1,603 calls) | the start time is valid, only the end is doubtful (M1 decision A20) |
 | Unknown tenant region | kept with M1's flag `INVALID_REGION` | reference metadata stays usable |
-| Unknown policy profile | `policy_version_applied` and the violation flag stay null (15,868 tool calls) | no policy is invented; unknown is not "allowed" |
-| Missing token counts | null, excluded from sums (effect on cost shown in Task 5) | a 0 would understate cost |
+| Unknown policy profile | `policy_version_applied` and the violation flag stay null (15,953 tool calls) | no policy is invented; unknown is not "allowed" |
+| Missing token counts | null, excluded from sums; read as 0, metric 11 would gain +32.19 USD (3,821 turns) | a 0 would understate cost |
 | Policy validity | declared dates kept; effective window used for joins | the brief: validity dates as ordinary columns; joins need non-overlapping windows |
 | Loads | upsert on the natural key; aggregates delete-then-insert by date; one transaction | running twice changes nothing (run-twice test) |
 | Raw text on Kafka | `stated_goal` is dropped by the producer, not hashed; the consumer's `StreamEvent` refuses a message that still has it | the brief: operational metadata and indicators only; no metric needs the text |
@@ -92,8 +92,34 @@ Counts, not rates: each analysis states its own denominator.
 | Delivery | at-least-once: topics flushed and both tables written before the offset is committed; a message already in the warehouse is skipped | the brief: offsets committed after the write; a re-read never writes twice |
 | EOS | a control record, sent to every partition, never counted as accepted or rejected | the consumer must know each partition is finished |
 | Labels | `incident_labels.csv` is read once, in Task 5, to score detection rules; never a feature | held-out ground truth |
+| Spark inputs | the warehouse tables over JDBC; the big activity side of A1 and A5 from the partitioned Parquet | only the warehouse has every fact with its policy version and flags; the Parquet scan shows pruning in the plan |
+| Percentile function | `percentile_approx(col, array(0.5, 0.95), 10000)`, relative error 1/10,000 | Appendix A: name it and its error; it explains the 0.06% gap with M1's exact p95 |
+| Skew response | `dim_agent` broadcast in A1's join on the agent key | `ag_004` makes 50.9% of tool calls; a sort-merge join put 26.8% of the rows in one of 200 partitions |
+| Detection rules | R1 denied `setuid`/`ptrace`; R2 an injection-indicator turn, then a tool-policy or egress violation; R3 a matched SIEM alert; declared before the labels are read, scored once (positive = `confirmed_rogue`, labelled sessions only) | the labels are truth and held out; a rule that read them would be a failed deliverable |
+| Metric populations | as M1 (terminal sessions, accepted rows, late events kept); policy-violation rate over calls with a known policy; failed = `failure` or `timeout` | comparable with M1 and the reference values; each choice is in `analytics_metrics` next to the value |
+| Analytics results | one `analytics_*` table per result, keyed, written in one transaction (emptied, then filled) | a rerun gives the same tables; the same checked load as the warehouse |
 
-## 6 · The curated activity as files
+## 6 · Analytics tables (Task 5)
+
+Written by `python -m kestrel_m2.analytics.run`; definitions in
+[`kestrel_m2/analytics/schema.sql`](../kestrel_m2/analytics/schema.sql); how each is computed in
+[analytics.md](analytics.md).
+
+| Table | One row per | Key |
+|---|---|---|
+| `analytics_a01_daily_sessions_violations` | day × agent version: sessions started, their tool calls, policy-violation rate | `(date_key, agent_id, release_version)` |
+| `analytics_a02_duration_by_agent_type_hour` | agent type × hour band: approx p50/p95 duration of terminal sessions | `(agent_type, hour_band)` |
+| `analytics_a03_tokens_cost_turns` | agent version × tenant: turns, tokens (avg, p50, p95), cost | `(agent_id, release_version, tenant_id)` |
+| `analytics_a04_escalation_chain` | violation of a session, in order, with seconds since the previous and the first | `(session_id, step)` |
+| `analytics_a05_quality_by_event_type` | event type: late, rejected and trace-complete rates | `event_type` |
+| `analytics_a06_top_agents_p95` | one of the five agents with the highest p95 duration | `agent_id` |
+| `analytics_a07_tool_category_rates` | tool category: failure and denial rates, ranks | `category` |
+| `analytics_a08_week_over_week_violations` | agent version × week: violation rate, change from the week before, rank | `(agent_id, release_version, week_start)` |
+| `analytics_a09_attempts_before_terminal` | one of the 20 sessions with the most tool attempts before their terminal event | `session_id` |
+| `analytics_a10_detection_by_tenant_agent_type` | tenant × agent type (and `ALL`): precision and recall of the detection rules | `(tenant_id, agent_type)` |
+| `analytics_metrics` | one value of the eleven required metrics, with its denominator, population, late and null policy, and M1's value | `(metric_no, metric)` |
+
+## 7 · The curated activity as files
 
 `output/parquet/activity/event_date=<day>/data_0.parquet`, written by `run_batch` step 6.
 
@@ -105,7 +131,7 @@ Counts, not rates: each analysis states its own denominator.
 | Order | sorted by `event_time_utc`, then `activity_id` |
 | Format | Parquet, zstd; 61 folders, one file each; replaced on every run |
 
-## 7 · Settings and topics
+## 8 · Settings and topics
 
 Settings come from environment variables or `M2/.env` (template: `.env.example`), read by
 `kestrel_m2/config.py`: `POSTGRES_*` or `DATABASE_URL`, `KAFKA_BOOTSTRAP`, `SPARK_REMOTE`,

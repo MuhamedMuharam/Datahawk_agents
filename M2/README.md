@@ -9,7 +9,7 @@
 | 2 Warehouse and storage | done | [notebooks/02_warehouse.ipynb](notebooks/02_warehouse.ipynb), [docs/warehouse.md](docs/warehouse.md) |
 | 3 Beyond tables | done | [notebooks/03_beyond_tables.ipynb](notebooks/03_beyond_tables.ipynb), [docs/beyond_tables.md](docs/beyond_tables.md) |
 | 4 Streaming | done | [notebooks/04_streaming.ipynb](notebooks/04_streaming.ipynb), [docs/streaming.md](docs/streaming.md) |
-| 5 Spark analytics | to do | |
+| 5 Spark analytics | done | [notebooks/05_analytics.ipynb](notebooks/05_analytics.ipynb), [docs/analytics.md](docs/analytics.md) |
 
 Every table and column: [docs/data_dictionary.md](docs/data_dictionary.md).
 
@@ -65,8 +65,8 @@ No `.env` is needed; to change ports or credentials copy `.env.example` to `.env
 Expected: `postgres`, `kafka` and `spark` healthy, `adminer` running, and `kafka-init`,
 `pipeline`, `producer`, `consumer`, `windows`, `analytics` exited with code 0. The producer
 replays the stream (about 3 minutes); the consumer starts once the batch load is done, reads the
-stream to EOS and prints `received = curated + rejected`; `windows` then runs the Spark bonus
-(until Task 5 is built, `analytics` only checks that Spark is reachable).
+stream to EOS and prints `received = curated + rejected`; `windows` then runs the Spark bonus,
+and `analytics` runs the ten analyses and eleven metrics in Spark and writes the `analytics_*` tables.
 `docker compose logs consumer` shows what the consumer decided.
 
 | Service | From your laptop | Inside Compose |
@@ -137,6 +137,7 @@ Then run any of:
 | `python -m kestrel_m2.streaming.consumer --group late-test --offset-reset latest` | the late-start test: a new group with `latest` after the producer finished reads nothing | Kafka |
 | `python -m kestrel_m2.streaming.consumer` | read the stream to EOS: validate, dedup, reject with one reason, write the curated topic and table, then commit | Kafka, PostgreSQL after `run_batch` |
 | `python -m kestrel_m2.streaming.windows` | the bonus: one-minute windows per tenant over the curated topic, in Spark | Spark (`docker compose up -d spark`), the consumer has run |
+| `python -m kestrel_m2.analytics.run` | Task 5: the ten analyses, the skew measurement and plans, the eleven metrics, all written to `analytics_*` tables (about 3 minutes) | Spark and PostgreSQL after `run_batch` (and the consumer, for the stream rows of metric 9) |
 | `python -m unittest discover -s tests` | the unit tests, under a minute (the streaming test replays the whole feed) | nothing |
 | `python -m tests.test_idempotency` | the run-twice test, about 5 minutes, in a throwaway schema | PostgreSQL |
 
@@ -163,11 +164,11 @@ M2/
 │  │                        storage.py (Parquet files on disk, read by DuckDB and Spark)
 │  ├─ beyond_tables/ ✓ [3] policies.py (sandbox_policies.json flattened in DuckDB) · catalog.py (source-file catalogue)
 │  ├─ streaming/ ✓    [4]  producer.py · consumer.py · curate.py (the decision for one message) · windows.py (bonus, Spark)
-│  └─ run_analytics.py [5] checks Spark is reachable; planned: analytics/ (analyses and metrics)
-├─ notebooks/              01_contracts ✓ · 02_warehouse ✓ · 03_beyond_tables ✓ · 04_streaming ✓ · planned: 05_analytics
-├─ tests/                  test_contracts ✓ · test_warehouse ✓ · test_storage ✓ · test_beyond_tables ✓ · test_streaming ✓ · test_idempotency ✓ (the run-twice test)
+│  └─ analytics/ ✓    [5]  run.py · dataframe_analyses.py (A1-A5) · sql_analyses.py (A6-A10, detection rules) · metrics.py · schema.sql
+├─ notebooks/              01_contracts ✓ · 02_warehouse ✓ · 03_beyond_tables ✓ · 04_streaming ✓ · 05_analytics ✓
+├─ tests/                  test_contracts ✓ · test_warehouse ✓ · test_storage ✓ · test_beyond_tables ✓ · test_streaming ✓ · test_analytics ✓ · test_idempotency ✓ (the run-twice test)
 ├─ broken_inputs/ ✓   [1]  the deliberately broken files
-├─ docs/                   Kestrel_M2_Plan.pdf ✓ · decisions.md ✓ · data_dictionary.md ✓ · contracts.md ✓ · warehouse.md ✓ · beyond_tables.md ✓ · streaming.md ✓
+├─ docs/                   Kestrel_M2_Plan.pdf ✓ · decisions.md ✓ · data_dictionary.md ✓ · contracts.md ✓ · warehouse.md ✓ · beyond_tables.md ✓ · streaming.md ✓ · analytics.md ✓
 └─ output/                 generated (see above)
 ```
 
