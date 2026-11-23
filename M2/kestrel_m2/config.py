@@ -48,6 +48,35 @@ WATERMARK_S = 60                              # Appendix B: 60 s lateness on eve
 SPARK_REMOTE = os.environ.get("SPARK_REMOTE", "sc://localhost:15002")
 SPARK_KAFKA_BOOTSTRAP = os.environ.get("SPARK_KAFKA_BOOTSTRAP", "kafka:19092")   # Spark runs inside Docker
 ANALYTICS_PREFIX = "analytics_"
+# Task 5 results: the natural key of each analytics_* table (analytics/schema.sql).
+ANALYTICS_KEYS = {
+    "analytics_a01_daily_sessions_violations": ("date_key", "agent_id", "release_version"),
+    "analytics_a02_duration_by_agent_type_hour": ("agent_type", "hour_band"),
+    "analytics_a03_tokens_cost_turns": ("agent_id", "release_version", "tenant_id"),
+    "analytics_a04_escalation_chain": ("session_id", "step"),
+    "analytics_a05_quality_by_event_type": ("event_type",),
+    "analytics_a06_top_agents_p95": ("agent_id",),
+    "analytics_a07_tool_category_rates": ("category",),
+    "analytics_a08_week_over_week_violations": ("agent_id", "release_version", "week_start"),
+    "analytics_a09_attempts_before_terminal": ("session_id",),
+    "analytics_a10_detection_by_tenant_agent_type": ("tenant_id", "agent_type"),
+    "analytics_metrics": ("metric_no", "metric"),
+}
+SPARK_OUTPUT_DIR = os.environ.get("SPARK_OUTPUT_DIR", "/app/M2/output")   # output/ as the Spark server sees it
+PERCENTILE_ACCURACY = 10000        # percentile_approx: relative error 1 / 10,000
+A06_MIN_SESSIONS = 100             # a top-five agent needs at least this many terminal sessions
+A08_MIN_TOOL_CALLS = 100           # a week enters the week-over-week ranking with at least this many calls
+A09_TOP = 20                       # sessions kept in A9
+ESCALATION_ACTIONS = ("setuid", "ptrace")   # escalation-class syscalls (metric 4, detection rule R1)
+TOOL_FAILED = ("failure", "timeout")        # a tool attempt that ran and did not succeed
+# Spark runs inside Docker, so it always reaches PostgreSQL by its Compose name, even from a notebook.
+SPARK_JDBC_URL = os.environ.get(
+    "SPARK_JDBC_URL", f"jdbc:postgresql://postgres:5432/{os.environ.get('POSTGRES_DB', 'kestrel_m2')}")
+SPARK_JDBC_PROPERTIES = {
+    "user": os.environ.get("POSTGRES_USER", "kestrel"),
+    "password": os.environ.get("POSTGRES_PASSWORD", "kestrel"),
+    "driver": "org.postgresql.Driver",
+}
 
 # Natural keys: the conflict target of every warehouse upsert (never M1's replace load).
 TABLE_KEYS = {

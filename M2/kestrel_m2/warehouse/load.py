@@ -90,15 +90,16 @@ def load_warehouse(connection, silver, canonical):
         raise PipelineHalted(f'warehouse load failed, nothing written: {error}') from error
 
 
-def write_table(cursor, table, frame, on_conflict='update', replace_dates=None):
-    """Check one frame, then upsert it on the table's natural key (see the module docstring)."""
+def write_table(cursor, table, frame, on_conflict='update', replace_dates=None, keys=None):
+    """Check one frame, then upsert it on the table's natural key (see the module docstring).
+    keys: the natural key, for a table outside config.WAREHOUSE_KEYS (the analytics_* tables)."""
     frame = check_frame(cursor, table, frame)
     columns = sql.SQL(', ').join(map(sql.Identifier, frame.columns))
     cursor.execute(sql.SQL('CREATE TEMP TABLE stage ON COMMIT DROP AS SELECT {} FROM {} WITH NO DATA')
                    .format(columns, sql.Identifier(table)))
     copy_rows(cursor, 'stage', frame)
 
-    keys = config.WAREHOUSE_KEYS[table]
+    keys = keys or config.WAREHOUSE_KEYS[table]
     others = [c for c in frame.columns if c not in keys]
     if replace_dates is not None:
         cursor.execute(sql.SQL('DELETE FROM {} WHERE date_key = ANY(%s)').format(sql.Identifier(table)), (replace_dates,))

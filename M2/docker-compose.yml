@@ -147,12 +147,14 @@ services:
 
   analytics:
     <<: *python
-    command: [python, -m, kestrel_m2.run_analytics]
+    command: [python, -m, kestrel_m2.analytics.run]
     depends_on:
       spark:
         condition: service_healthy
       pipeline:
         condition: service_completed_successfully
+      consumer:
+        condition: service_completed_successfully   # metric 9 reports the stream's rates too
 
 volumes:
   pgdata:
