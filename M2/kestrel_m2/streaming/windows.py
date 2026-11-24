@@ -12,9 +12,11 @@ into the memory sink in complete mode, and the result is saved to output/stream/
 How late data is handled, in two places:
   1. A record more than 60 s older than the newest accepted event_time of its partition never
      reaches this topic: the consumer rejects it as LATE_BEYOND_WATERMARK (fact_rejected_record).
-  2. A record late by up to 60 s is on the topic and is counted in the window of its event_time,
-     not of its arrival: its window's row is updated. With append or update mode, Spark would also
-     finalise and forget every window that ends before the watermark (newest event_time - 60 s).
+  2. A record late by up to 60 s is on the topic and is counted in the window of its event_time
+     (as the brief requires; never its arrival), so its window's row is updated.
+Output modes: complete (the whole table every trigger) is used. update is not supported by the
+memory sink; append writes a window only once the watermark (newest event_time - 60 s) passes its
+end, so with availableNow the last windows would never be written.
 The result is checked against the same count in SQL over stream_activity, the curated table.
 """
 import pandas as pd

@@ -87,7 +87,7 @@ Counts, not rates: each analysis states its own denominator.
 | Stream rules | M1's activity rules, one message at a time, with the batch's reason priority | one set of rules; `tests/test_streaming.py` compares them with M1's batch on the same records |
 | Stream dedup | an `event_id` is decided once; later copies are `DUPLICATE_EVENT_ID` | the feed is in `ingest_time` order and a session stays in one partition, so the first copy is the earliest |
 | Watermark | per partition: newest accepted `event_time` − 60 s; older records are `LATE_BEYOND_WATERMARK`. Late up to 60 s is accepted (`is_late` when > 10 s) | Appendix B; per partition, the result does not depend on reading speed |
-| Orphans on the stream | a non-start event waits for its session's start; `ORPHAN_EVENT` once the watermark passes it, or at EOS | a start can arrive a fraction of a second after its first turn |
+| Orphans on the stream | a non-start event waits for its session's start; `ORPHAN_EVENT` once the watermark passes it, or at EOS. A late event waits 60 s of stream time from its arrival; with no start it is `ORPHAN_EVENT` (first in the priority order), else `LATE_BEYOND_WATERMARK` | a start can arrive a fraction of a second after its first turn |
 | Missing status on the stream | treated as null, so M1 derives it; the rule is learned from the accepted batch data | a JSON message may leave out an empty field |
 | Delivery | at-least-once: topics flushed and both tables written before the offset is committed; a message already in the warehouse is skipped | the brief: offsets committed after the write; a re-read never writes twice |
 | EOS | a control record, sent to every partition, never counted as accepted or rejected | the consumer must know each partition is finished |

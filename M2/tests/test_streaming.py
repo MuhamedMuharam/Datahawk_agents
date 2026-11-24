@@ -106,6 +106,19 @@ class CuratorTests(unittest.TestCase):
         other_partition = dict(old, event_id='ev_p1')                         # each partition has its own watermark:
         self.assertIsNone(self.send(other_partition, 4, partition=1)[0].reason)   # nothing newer seen there yet
 
+    def test_a_late_event_waits_for_its_start_too(self):
+        self.send(dict(START, event_id='ev_now', session_id='ss_2', event_time='2026-04-01T00:05:00.000Z'), 1)
+        late = dict(self.turn, event_time='2026-04-01T00:01:00.000Z')         # 4 min behind, no start yet
+        self.assertEqual(self.send(late, 2), [])
+        start = dict(START, event_time='2026-04-01T00:05:01.000Z')            # its start arrives, on time
+        self.assertEqual(reasons(self.send(start, 3)), {3: None, 2: 'LATE_BEYOND_WATERMARK'})   # late, not orphan
+
+    def test_a_late_event_with_no_start_is_an_orphan(self):
+        self.send(dict(START, event_id='ev_now', session_id='ss_2', event_time='2026-04-01T00:05:00.000Z'), 1)
+        self.assertEqual(self.send(dict(self.turn, session_id='ss_none', event_time='2026-04-01T00:01:00.000Z'), 2), [])
+        later = dict(START, event_id='ev_later', session_id='ss_3', event_time='2026-04-01T00:06:01.000Z')
+        self.assertEqual(reasons(self.send(later, 3)), {3: None, 2: 'ORPHAN_EVENT'})  # orphan comes before late
+
     def test_eos_ends_a_partition_and_rejects_what_still_waits(self):
         self.send({**self.turn, 'session_id': 'ss_none'}, 1)
         self.assertEqual(reasons(self.send(EOS, 2)), {1: 'ORPHAN_EVENT'})
@@ -144,11 +157,10 @@ def m1_batch_decisions():
 
 
 # Where the stream may decide differently from the batch, each for a stream-only rule (docs/streaming.md):
-#  - LATE_BEYOND_WATERMARK exists only on the stream (a late record may also have had no session start)
+#  - LATE_BEYOND_WATERMARK exists only on the stream
 #  - a turn with no status: M1 derives 'ok' from the frame it cleans; on the stream frame 43 invalid
 #    'fine' statuses stop that, so the consumer learns the rule from the batch silver instead
-STREAM_ONLY = {('LATE_BEYOND_WATERMARK', 'ACCEPTED'), ('LATE_BEYOND_WATERMARK', 'ORPHAN_EVENT'),
-               ('ACCEPTED', 'MISSING_REQUIRED_FIELD')}
+STREAM_ONLY = {('LATE_BEYOND_WATERMARK', 'ACCEPTED'), ('ACCEPTED', 'MISSING_REQUIRED_FIELD')}
 
 
 class FeedTests(unittest.TestCase):

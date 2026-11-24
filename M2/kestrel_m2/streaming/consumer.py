@@ -180,7 +180,6 @@ def run(group=config.CONSUMER_GROUP, offset_reset='earliest', idle_timeout=30.0)
                 if m.error() is not None:
                     raise KafkaException(m.error())
             if messages:
-                last_message = time.monotonic()
                 decisions = []
                 for m in messages:                                     # 2 decide, in partition order
                     counts['read'] += 1
@@ -194,6 +193,8 @@ def run(group=config.CONSUMER_GROUP, offset_reset='earliest', idle_timeout=30.0)
                     written |= {d.line for d in decisions}
                     reasons.update(d.reason or 'accepted' for d in decisions)
                 commit(consumer, messages, curator.held_offsets())     # 4 commit, after the write
+                last_message = time.monotonic()                        # idle time counts from here, not
+                                                                       # from when the batch arrived
             partitions = {tp.partition for tp in consumer.assignment()}
             if partitions and partitions <= curator.ended:
                 counts['stopped at EOS'] = 1

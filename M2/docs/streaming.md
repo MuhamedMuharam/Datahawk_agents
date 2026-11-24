@@ -71,8 +71,12 @@ priced models, the status rules) come from the batch's silver tables, read once 
 fraction of a second after its session's first turn (38 events in 34 sessions). The turn reaches
 Kafka first, but it is not an orphan. So a non-start event whose session has no accepted start
 yet is held. It is decided normally when its start is accepted. It is rejected as `ORPHAN_EVENT`
-when the partition's watermark passes its `event_time`, or at EOS. An event the watermark has
-already passed doesn't wait: it is `LATE_BEYOND_WATERMARK`.
+when the partition's watermark passes its `event_time`, or at EOS. A late event (already behind
+the watermark) with no accepted start waits too, for 60 s of stream time from its arrival. If its
+start comes, it is `LATE_BEYOND_WATERMARK`. If not, it is an orphan as well as late, and
+`ORPHAN_EVENT` comes first in the priority order. Example: line 7633, the only record of session
+`ss_600060`, 3.5 minutes late, is `ORPHAN_EVENT`. Line 837 claims a time nine minutes before its
+own start, but that start arrives 0.2 s later, so it is `LATE_BEYOND_WATERMARK` and not an orphan.
 
 **The watermark is per partition.** A partition holds a fixed set of sessions in file order, so the
 newest `event_time` seen in that partition is the same whether the consumer reads live or late,
@@ -121,8 +125,8 @@ nothing tells you. The consumer uses `earliest`.
 
 | Reason | Records | What it was |
 |---|---|---|
-| `LATE_BEYOND_WATERMARK` | 103 | `event_time` more than 60 s behind its partition, among them all 34 day-first times, each reading `01/04/2026 00:10:08` and ingested minutes later |
-| `ORPHAN_EVENT` | 96 | events of 70 sessions with no readable `session.start` in the feed (3 of those starts are among the cut-off texts) |
+| `LATE_BEYOND_WATERMARK` | 102 | `event_time` more than 60 s behind its partition, among them all 34 day-first times, each reading `01/04/2026 00:10:08` and ingested minutes later |
+| `ORPHAN_EVENT` | 97 | events of 71 sessions with no readable `session.start` in the feed (3 of those starts are among the cut-off texts) |
 | `UNKNOWN_AGENT_ID` | 68 | `ag_999`, `ag_321` |
 | `UNKNOWN_TENANT_ID` | 68 | `tn_777` |
 | `INVALID_EVENT_TYPE` | 68 | `agent.telepathy`, `llm.thought` |
@@ -136,12 +140,21 @@ epoch-ms times 179, derived statuses 66, `succeeded` statuses 24, flipped token 
 retries nulled 30, legacy tool names 5.
 
 **Compared with M1's batch rules** (the door, then `clean_activity`, on the same 9,506 JSON
-records): 9,363 get the same decision. The 143 others are stream-only rules: 102 + 1
-`LATE_BEYOND_WATERMARK` (the batch has no watermark; one of them would have been a batch orphan),
-and 40 turns that arrived without a `status`. M1 derives a status from the frame it cleans: in the
-batch every turn is `ok`, so a missing turn status becomes `ok`. In the stream file, 43 invalid
-`fine` statuses (rejected anyway) break that rule, so M1 run on the stream would reject these 40.
-The consumer learns the rule once, from the accepted batch data, and accepts them.
+records): 9,364 get the same decision. The 142 others come from two stream-only rules:
+
+- **102 `LATE_BEYOND_WATERMARK` that the batch accepts.** The batch has no watermark: it sees the
+  whole file at once and only flags a late event `is_late`. The stream must decide when a minute is
+  final, so a record more than 60 s behind its partition is rejected.
+- **40 turns that arrived without a `status`, accepted by the stream and `MISSING_REQUIRED_FIELD`
+  in the batch.** Both apply the same fill-in rule (M1's): a missing turn status is filled when every
+  other turn has one and the same status. They differ only in which turns they learn it from. M1
+  learns it from the frame it cleans, here the stream file, which also holds 43 turns with the invalid
+  status `fine`. Its turns are "`ok` or `fine`", so the rule cannot pick one and refuses the 40. The
+  consumer learns it once from the accepted batch data, where every turn is `ok`, fills in `ok` and
+  flags `STATUS_DERIVED` (K7). The 43 `fine` turns stay `SCHEMA_VIOLATION` in both paths: `fine` is
+  never turned into `ok`. Of the 69 records with no `status`, the other 29 agree in both paths:
+  26 tool calls, accepted with the status both take from `error_class`, and 3 records rejected for a
+  reason that comes first (2 orphans, 1 duplicate).
 
 ## 8 · Bonus: watermark and window
 
@@ -157,12 +170,39 @@ tenant_id)` with the count of events and of denied tool calls. It runs with
 `output/stream/tenant_minute.csv`. Every window equals the same count in SQL over
 `stream_activity`.
 
-**How the window handles late data.** A record more than 60 s behind never reaches the curated
-topic: the consumer rejected it, with its reason, in `fact_rejected_record`. A record late by up to
-60 s is on the topic and is counted in the window of its `event_time`, not of its arrival, so that
-window's row is updated. In append or update mode Spark would also mark every window that ends
-before the watermark as final and forget its state. A longer watermark would reject fewer
-records, but windows would become final later and more state would stay in memory.
+**How the window handles late data.** Every event is counted in the window of its `event_time`,
+as the brief requires, never in the minute in which it arrives. So a late event changes an earlier
+minute that was already counted. A record more than 60 s behind never reaches the curated topic: the
+consumer rejected it, with its reason, in `fact_rejected_record`, so those minutes stay final. A
+record late by up to 60 s is on the topic and is added to its own minute, whose row is updated. A
+longer watermark would reject fewer records, but windows would become final later and more state
+would stay in memory.
+
+**Output modes.** A streaming query writes its result to its sink in one of three output modes
+(Lab 7). `windows.py` uses **complete**.
+
+| Mode | What each trigger writes | Sinks that support it | For this query |
+|---|---|---|---|
+| complete | the whole result table, every time | memory, console, foreach, foreachBatch | **used**: every window is written, the last ones included; all of them stay in memory (30 rows) |
+| update | only the rows that changed in this trigger; a sink must replace the earlier version of each by its key | console, foreach, foreachBatch | not possible with the memory sink |
+| append | each row once, only when it is final; for a window, once the watermark passes its end | file, memory, console, foreach, foreachBatch | the last windows would never be written |
+
+- **Why the memory sink can't do update mode.** The memory sink is an in-memory table named after the
+  query. It can add rows to it (append) or replace the whole table (complete), but it has no key to
+  find and overwrite one earlier row. In update mode a window whose count changed is sent again, and
+  a sink that only appends would keep both the old and the new count. Spark's documentation lists the
+  memory sink for append and complete only. Update mode would need `foreachBatch`, with code that
+  upserts each changed window, for example into PostgreSQL with `ON CONFLICT`.
+- **Why append mode loses the last windows.** A window is final once the watermark (the newest
+  `event_time` minus 60 s) passes its end. With `trigger(availableNow=True)` the query reads what is
+  in the topic and stops, and the feed ends at the newest event. So the watermark never passes the
+  last minute or two, and those windows are never written. On a live stream that never ends, append
+  would write them later, once newer events arrive.
+- **What the watermark does in each mode.** In update and append mode, Spark forgets the state of
+  every window that ends before the watermark, and drops a record that arrives for it later. In
+  complete mode Spark keeps every window, because it rewrites the whole table each time. Here a record
+  more than 60 s late never reaches the topic anyway (the consumer rejected it), so no window changes
+  after it is final.
 
 ## 9 · How to run it
 

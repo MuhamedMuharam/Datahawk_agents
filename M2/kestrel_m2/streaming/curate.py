@@ -18,9 +18,10 @@ Several reasons -> the first in M1's priority order (first_reason), exactly as i
 An event whose session.start has not been accepted yet WAITS instead of being rejected at once:
 in this feed a session's start can be ingested a fraction of a second after its first turn.
 It is decided when its start is accepted, or rejected as ORPHAN_EVENT once the partition's
-watermark passes its event_time (or at EOS). An event the watermark has already passed does not
-wait: it is LATE_BEYOND_WATERMARK. tests/test_streaming.py checks that these rules decide like
-M1's batch rules on the same records.
+watermark passes its event_time (or at EOS). A late event (already behind the watermark) waits too,
+for 60 s of stream time counted from its arrival: if its start comes, it is LATE_BEYOND_WATERMARK;
+if not, it is ORPHAN_EVENT as well as late, and ORPHAN_EVENT comes first in the priority order.
+tests/test_streaming.py checks that these rules decide like M1's batch rules on the same records.
 """
 import json
 import re
@@ -109,10 +110,10 @@ class Decision:
 
 @dataclass
 class Waiting:
-    """An event held until its session.start is accepted or the watermark passes it."""
+    """An event held until its session.start is accepted or the watermark passes `event_time`."""
     decision: Decision
     reasons: list
-    event_time: pd.Timestamp
+    event_time: pd.Timestamp     # its event_time; for a late event, the newest time when it arrived
 
 
 @dataclass
@@ -163,14 +164,15 @@ class Curator:
             reasons.append('LATE_BEYOND_WATERMARK')
         self._remember(event_id)
 
-        # Decided now, whatever its session: a reason that outranks ORPHAN_EVENT, or the watermark
-        # has already passed it (a late record cannot wait for its start).
-        if first_reason(reasons) in BEFORE_ORPHAN or 'LATE_BEYOND_WATERMARK' in reasons:
+        if first_reason(reasons) in BEFORE_ORPHAN:          # decided now, whatever its session
             decision.reason = first_reason(reasons)
             return [decision]
         decision.event = row
         if row['event_type'] != 'session.start' and row['session_id'] not in self.sessions:
-            self.waiting.setdefault(row['session_id'], []).append(Waiting(decision, reasons, row['event_time_utc']))
+            # Wait for the start until the watermark passes the event's time; a late event's time is
+            # already behind it, so it gets the same 60 s from its arrival (the partition's newest time).
+            waits_for = newest if 'LATE_BEYOND_WATERMARK' in reasons else row['event_time_utc']
+            self.waiting.setdefault(row['session_id'], []).append(Waiting(decision, reasons, waits_for))
             return []
         return self._settle(decision, reasons)
 
