@@ -29,4 +29,6 @@ Thumbs.db
 M1/output/silver/
 tmp
 tests
+!M2/tests/
+!M2/tests/*.py
 codex.md

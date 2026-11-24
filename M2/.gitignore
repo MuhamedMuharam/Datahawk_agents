@@ -1,0 +1,3 @@
+# Everything the pipeline writes is generated; keep only the empty output folder.
+/output/*
+!/output/.gitkeep
