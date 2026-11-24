@@ -58,7 +58,7 @@ services:
       KAFKA_PROCESS_ROLES: broker,controller
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
       KAFKA_LISTENERS: INTERNAL://:19092,EXTERNAL://:9092,CONTROLLER://:29093
-      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:19092,EXTERNAL://localhost:${KAFKA_PORT:-9092}
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:19092,EXTERNAL://127.0.0.1:${KAFKA_PORT:-9092}
       KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:29093
@@ -96,7 +96,21 @@ services:
     restart: "no"
 
   spark:
-    build: ./spark
+    # A Spark Connect server (Spark 4.2.1, as in Lab 7): Spark and Java run here; the Python jobs and
+    # notebooks only need the small pyspark-client. The settings, as in Lab 7:
+    #   --master local[2]                    one machine, 2 cores
+    #   spark.sql.shuffle.partitions=4       partitions per shuffle: 2 per core, not the cluster default 200
+    #   spark.sql.session.timeZone=UTC       every timestamp in M2 is UTC
+    #   spark.log.level=WARN                 the server log shows warnings and errors only
+    build: ./spark          # apache/spark:4.2.1 + the Kafka connector + the PostgreSQL JDBC driver
+    command: >
+      /opt/spark/sbin/start-connect-server.sh
+      --master local[2]
+      --conf spark.sql.shuffle.partitions=4
+      --conf spark.sql.session.timeZone=UTC
+      --conf spark.log.level=WARN
+    environment:
+      SPARK_NO_DAEMONIZE: "true"
     ports:
       - "127.0.0.1:${SPARK_CONNECT_PORT:-15002}:15002"
       - "127.0.0.1:${SPARK_UI_PORT:-4040}:4040"

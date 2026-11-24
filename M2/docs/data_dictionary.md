@@ -93,8 +93,8 @@ Counts, not rates: each analysis states its own denominator.
 | EOS | a control record, sent to every partition, never counted as accepted or rejected | the consumer must know each partition is finished |
 | Labels | `incident_labels.csv` is read once, in Task 5, to score detection rules; never a feature | held-out ground truth |
 | Spark inputs | the warehouse tables over JDBC; the big activity side of A1 and A5 from the partitioned Parquet | only the warehouse has every fact with its policy version and flags; the Parquet scan shows pruning in the plan |
-| Percentile function | `percentile_approx(col, array(0.5, 0.95), 10000)`, relative error 1/10,000 | Appendix A: name it and its error; it explains the 0.06% gap with M1's exact p95 |
-| Skew response | `dim_agent` broadcast in A1's join on the agent key | `ag_004` makes 50.9% of tool calls; a sort-merge join put 26.8% of the rows in one of 200 partitions |
+| Percentile function | `percentile_approx(col, array(0.5, 0.95), 10000)`, relative error 1/10,000 | Appendix A: name it and its error; it explains the 0.04% gap with M1's exact p95 |
+| Skew response | `dim_agent` broadcast in A1's join on the agent key | `ag_004` makes 50.9% of tool calls; a sort-merge join puts 35.7% of the sessions in one of our 4 shuffle partitions, and 26.8% in one of 200 (Spark's default) |
 | Detection rules | R1 denied `setuid`/`ptrace`; R2 an injection-indicator turn, then a tool-policy or egress violation; R3 a matched SIEM alert; declared before the labels are read, scored once (positive = `confirmed_rogue`, labelled sessions only) | the labels are truth and held out; a rule that read them would be a failed deliverable |
 | Metric populations | as M1 (terminal sessions, accepted rows, late events kept); policy-violation rate over calls with a known policy; failed = `failure` or `timeout` | comparable with M1 and the reference values; each choice is in `analytics_metrics` next to the value |
 | Analytics results | one `analytics_*` table per result, keyed, written in one transaction (emptied, then filled) | a rerun gives the same tables; the same checked load as the warehouse |

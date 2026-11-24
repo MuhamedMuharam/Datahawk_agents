@@ -57,7 +57,7 @@ second run gives the same tables and a failed run changes none.
 | A4 | DataFrame | per-session escalation chain: ordered violations with time deltas | 20,519 | 7,609 sessions; `row_number` + `lag` over `Window.partitionBy(session_id).orderBy(time, kind, id)` |
 | A5 | DataFrame | trace-completeness, late-event and rejected-record rate by event type | 7 | every real type is ~1.5% late and ~1.1% rejected; the two invented types are 100% rejected |
 | A6 | SQL | top five agents by p95 duration, ≥ 100 terminal sessions | 5 | `ag_031` (p95 48.1 s), then `ag_004` (46.1 s, 38,943 sessions) |
-| A7 | SQL | tool categories with the highest failure and denial rates | 7 | `network` fails every time (2,081 of 2,081 `tl_net_probe` calls); `retrieval` has the most denials (2.6%) |
+| A7 | SQL | tool categories with the highest failure and denial rates | 7 | `network` fails every time (2,081 of 2,081 `tl_net_probe` calls); `code_exec` has the highest denial rate (3.2%), `retrieval` the most denials (2,086) |
 | A8 | SQL | agent versions with the largest week-over-week violation-rate increase | 142 | `ag_011` 1.4.0, week of 2 February: 0.58% → 5.52% |
 | A9 | SQL | sessions with the most tool attempts before a terminal event | 20 | at most 9 attempts (3 of them retries); 4 of the top 5 are `ag_004` |
 | A10 | SQL | detection precision and recall by tenant and agent type | 14 | overall precision 0.9695, recall 0.9985 on the 6,037 labelled sessions |
@@ -71,32 +71,55 @@ A9 keeps the top 20, ties broken by `session_id`.
 Traffic concentrates where Appendix C says it will: **`ag_004` makes 50.9% of all tool calls**
 (162,807 of 320,016) and **`tn_001` 64.1%** (`output/analytics/skew.json`).
 
-A1 joins every session to `dim_agent` on `(agent_id, release_version)`. A sort-merge join first
-hash-partitions both sides on that key, so each agent version's rows go to one partition. Measured
-on the 100,000 session rows that reach this join: **20 of the 200 shuffle partitions get rows, and
-the largest holds 26.8%** of them (`ag_004` 3.0.2). One task does a quarter of the work while 180
-do nothing. Hashed on an even key (`session_id`) instead, the largest partition would hold 0.56%.
+**What a shuffle and its partitions are.** A join or a `groupBy` needs equal keys in the same place,
+so Spark *shuffles*: every row is sent to a partition chosen by hashing its key, and each partition
+is then processed by one task. `spark.sql.shuffle.partitions` decides how many partitions every
+shuffle makes, which is how many tasks the next stage runs. Its default, 200, is sized for a cluster
+with many executors. Our Spark server is one container with 2 cores, so it is set to **4** (S5, as in
+Lab 7): 200 tasks over a few MB is mostly scheduling overhead, and every `explain()` would print
+`hashpartitioning(…, 200)`. With 4, each core gets two tasks, and the plans read like Lab 7's.
+
+**Skew** is when a few keys hold most of the rows. A key can't be split across partitions, so its
+partition gets all of its rows and one task works while the others wait. A1 joins every session to
+`dim_agent` on `(agent_id, release_version)`, and `ag_004` 3.0.2 alone is **26.8%** of the 100,000
+sessions. A sort-merge join hash-partitions both sides on that key. Measured on those sessions:
+
+| Largest shuffle partition | hashed by agent version (sort-merge join) | hashed by `session_id` (an even key) |
+|---|---|---|
+| 4 partitions (our server) | 35.7%, 4 of 4 used | 25.2% |
+| 200 partitions (Spark's default, a cluster) | 26.8%, only 20 of 200 used | 0.56% |
+
+With 4 partitions the skew barely shows: an even share is 25%, and the hot key's partition is only a
+little fuller. With 200, an even share is 0.5%, yet one partition still holds 26.8%: about 50 times its
+share, while 180 tasks do nothing. Skew grows with the number of tasks the work is spread over, which
+is why `run.skew()` reports both.
+
+**Three versions of A1's plan** (`run.skew`), all giving the same result:
+
+| Version | How | The join with `dim_agent` |
+|---|---|---|
+| default | no hint | a JDBC table has no size statistics, so Spark must assume `dim_agent` is big and plans a **sort-merge join**. At run time, adaptive execution may switch to a broadcast once it sees the table is tiny, but only after both sides have been shuffled by agent |
+| before | broadcasting off, also at run time (`run.no_broadcast`) | **sort-merge** for both joins: the plan Spark runs when it cannot broadcast; the measured baseline |
+| after | our hint `F.broadcast(dim_agent)` | **broadcast hash join** |
 
 **The response (X4): broadcast `dim_agent`.** It has 21 rows, so Spark copies it to every task and
 joins there: the session rows are never shuffled by agent, so the hot key cannot pile up in one
-partition. Spark does not do this on its own here: a JDBC table has no size statistics, so Spark
-must assume it is large. The hint (`F.broadcast`) is the explicit response.
+partition, however many partitions there are. Spark does not plan this on its own here, because it
+cannot see that the JDBC table is small. The hint (`F.broadcast`) is the explicit response.
 
-| A1 | Join with `dim_agent` | Shuffles (Exchange) | Best of 3, run 1 | Best of 3, run 2 (in Docker) |
-|---|---|---|---|---|
-| before | SortMergeJoin, both sides hashed on the agent key | 4 | 4.19 s | 3.06 s |
-| after | BroadcastHashJoin | 2 (+ 2 broadcasts) | 3.87 s | 3.03 s |
+The time barely moves (`output/analytics/skew.json` has each run's best of 3): one laptop, two cores
+and 100,000 rows are mostly overhead (Lab 7: a million rows is not big data). We do not claim a
+speed-up. What the response changes is the shape, and that is what grows with the data: before, the
+largest task grows with `ag_004`'s share; after, no task depends on it.
 
-The time barely moves, and the gap is smaller than the difference between two runs: one laptop,
-two cores and 100,000 rows are mostly overhead (Lab 7: a million rows is not big data). We do not
-claim a speed-up. What the response changes is the shape, and that is what grows with the data:
-before, the largest task grows with `ag_004`'s share; after, no task depends on it. Each run
-rewrites `output/analytics/skew.json` with its own times.
+## 4 · The plan, explained (A1)
 
-## 4 · The plan, explained (A1, `explain('formatted')`)
-
-Full plans: `output/analytics/explain_a01_before.txt` and `explain_a01_after.txt`, written on every
-run; both are in the notebook.
+Every run writes the plans to `output/analytics/`, and the notebook prints them: Spark's default
+(`explain_a01_default.txt`), and before and after in two forms each. `explain()`
+(`explain_a01_before_simple.txt`, `…_after_simple.txt`) is Lab 7's format: every node on one line, so
+each `Exchange hashpartitioning(keys, 4)` shows its key and partition count. `explain('formatted')`
+(`explain_a01_before.txt`, `…_after.txt`) prints the same tree with numbered nodes and lists each
+node's details below it: the columns read, the filters pushed, the query sent to PostgreSQL.
 
 **What is scanned.** Three sources. `Scan parquet` reads `output/parquet/activity` with
 `PushedFilters: [EqualTo(activity_type, tool_call), IsNotNull(session_id)]` and
@@ -110,13 +133,14 @@ A1 covers every day (a filter on `event_date` would appear under `PartitionFilte
 `(agent_id, release_version)`. After, both are `BroadcastHashJoin … BuildRight`: our hint broadcasts
 `dim_agent`, and Spark broadcasts the aggregated tool calls on its own, because the Parquet side has
 a size estimate under the 10 MB threshold. **Where the shuffles are.** Before: four `Exchange
-hashpartitioning(…, 200)` nodes, namely sessions by `session_id`, the partial tool-call counts by
+hashpartitioning(…, 4)` nodes, four shuffles of 4 partitions each, namely sessions by `session_id`, the partial tool-call counts by
 `session_id` (after a `HashAggregate` that counts per session before the shuffle), and both join
 sides by agent key. The final aggregate needs no further shuffle, because the data is already
 partitioned by agent. After: only two, the partial tool-call counts by `session_id` and the final
 `HashAggregate` by (day, agent version, name); the two `BroadcastExchange` nodes send small tables
 to every task instead. **What the skew response changed.** The `Exchange` on the agent key is gone,
-and with it the partition that held 26.8% of the rows.
+and with it the partition that held the hot agent version's rows (35.7% of the sessions with 4
+partitions; 26.8% in one of 200 on a cluster's default).
 
 ## 5 · Validation
 
@@ -137,7 +161,7 @@ from the exact percentile (X3).
 | # | Metric | Spark | M1 (pandas) |
 |---|---|---|---|
 | 1 | session volume · success rate · error rate | 97,952 · 0.9251 · 0.0749 | 97,952 · 0.9251 · 0.0749 |
-| 2 | p50 / p95 session duration (s) | 17.646 / 39.538 | 17.646 / 39.560 |
+| 2 | p50 / p95 session duration (s) | 17.646 / 39.544 | 17.646 / 39.560 |
 | 3 | policy-violation rate · egress-violation rate | 0.0217 (known policy; 0.0206 over all calls) · 0.1763 | — |
 | 4 | sandbox denial rate · escalation attempts | 0.0352 · 774 sessions (0.77%) | — |
 | 5 | goal-drift rate · injection-indicator rate | 0.0876 · 0.0251 | — |
@@ -148,11 +172,13 @@ from the exact percentile (X3).
 | 10 | detection precision / recall | 0.9695 / 0.9985 | — |
 | 11 | estimated LLM cost (USD) | 4,070.87 (null-excluded); 4,103.07 if a missing count were 0 | 4,070.87 |
 
-**Where Spark and M1 differ.** Only metric 2's p95: 39.538 s against 39.560 s (0.06%). M1 used
+**Where Spark and M1 differ.** Only metric 2's p95: 39.544 s against 39.560 s (0.04%). M1 used
 pandas' exact quantile with linear interpolation between the two closest ranks; Spark's
 `percentile_approx` returns an actual duration within 1/10,000 of the rank, here up to about 10 of
 the 97,952 sessions away, and never interpolates. p50 agrees to the millisecond because the
-durations there are dense. Every other metric M1 computed agrees exactly: both read the same
+durations there are dense. The approximate value can move a little when the rows are split across
+tasks differently (an earlier run, on another Spark version and partitioning, gave 39.538 s), always
+within the stated error. Every other metric M1 computed agrees exactly: both read the same
 accepted rows, and the warehouse was loaded from M1's own cleaning.
 
 **Metrics M1 did not compute** (3–7, 10) use the same populations as M1's metrics (decision L3): the
