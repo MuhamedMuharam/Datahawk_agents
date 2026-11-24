@@ -10,8 +10,9 @@ even when this program runs on your laptop, and reads the Parquet files under /a
               partitioned Parquet of Task 2 (decision X1: warehouse over JDBC, the big activity side
               of A1 and A5 from Parquet)
   2 analyses  A1-A5 (dataframe_analyses.py) and A6-A9 (sql_analyses.py); detection rules declared
-  3 skew      where activity concentrates; A1 without and with the broadcast of dim_agent (X4),
-              timed best of 3; explain('formatted') of both -> output/analytics/
+  3 skew      where activity concentrates; A1's plan three ways: Spark's default, before (no
+              broadcast) and after (dim_agent broadcast, X4); timed best of 3; explain() and
+              explain('formatted') -> output/analytics/
   4 bonus     A4 with a window function == A4 with self-joins, row for row
   5 labels    incident_labels.csv read ONCE: A10 and the label-based blast radius
   6 metrics   the eleven metrics of Appendix A (metrics.py)
@@ -21,6 +22,7 @@ even when this program runs on your laptop, and reads the Parquet files under /a
 import contextlib
 import io
 import json
+import re
 import time
 
 import pandas as pd
@@ -112,17 +114,26 @@ def best_of(action, n=3):
     return min(times)
 
 
-def explain_text(frame):
-    """explain('formatted') as text (Spark Connect prints it on the client)."""
+def explain_text(frame, mode='formatted'):
+    """A plan as text (Spark Connect prints it on the client). mode 'simple' is plain explain(), the
+    format of Lab 7: each Exchange shows its keys and partition count inline. 'formatted' numbers the
+    nodes and lists each node's details (scanned columns, pushed filters, join keys) below the tree."""
     buffer = io.StringIO()
     with contextlib.redirect_stdout(buffer):
-        frame.explain(mode='formatted')
+        frame.explain(mode=mode)
     return buffer.getvalue()
+
+
+def join_types(plan):
+    """The join operators of a plan, top to bottom: the last join of the query comes first."""
+    return re.findall(r'\b(SortMergeJoin|BroadcastHashJoin|ShuffledHashJoin|BroadcastNestedLoopJoin)\b', plan)
 
 
 @contextlib.contextmanager
 def no_broadcast(spark):
-    """Spark may not broadcast on its own, not even adaptively at run time: the 'before' of X4."""
+    """Switch broadcasting off, also adaptively at run time: the 'before' of X4. Without this, Spark
+    broadcasts the Parquet side on its own, and adaptive execution may turn the sort-merge join into a
+    broadcast at run time, once both sides have already been shuffled by agent."""
     keys = ('spark.sql.autoBroadcastJoinThreshold', 'spark.sql.adaptive.autoBroadcastJoinThreshold')
     for key in keys:
         spark.conf.set(key, '-1')
@@ -133,9 +144,10 @@ def no_broadcast(spark):
             spark.conf.unset(key)
 
 
-def partition_shares(frame, *keys):
-    """Rows per shuffle partition if `frame` is hash-partitioned on `keys`, as Spark's join would do."""
-    n = int(spark_conf(frame, 'spark.sql.shuffle.partitions'))
+def partition_shares(frame, *keys, partitions=None):
+    """Rows per shuffle partition if `frame` is hash-partitioned on `keys`, as Spark's join would do,
+    into `partitions` partitions (default: this session's spark.sql.shuffle.partitions)."""
+    n = partitions or int(spark_conf(frame, 'spark.sql.shuffle.partitions'))
     sizes = (frame.repartition(n, *keys).groupBy(F.spark_partition_id().alias('p')).count()
              .toPandas()['count'].sort_values(ascending=False))
     return dict(partitions=n, non_empty=int(len(sizes)), largest_share=float(sizes.iloc[0] / sizes.sum()),
@@ -147,31 +159,45 @@ def spark_conf(frame, key):
 
 
 def skew(spark):
-    """Where activity concentrates, and A1 before/after the skew response (broadcast of dim_agent)."""
+    """Where activity concentrates, and A1's plan three ways (decision X4), all with the same result:
+      default  no hint: Spark's own plan. A JDBC table has no size estimate, so it plans a sort-merge
+               join with dim_agent: both sides shuffled by agent version
+      before   broadcasting switched off (no_broadcast): sort-merge joins only; the measured baseline
+      after    our hint, F.broadcast(dim_agent): no shuffle by agent at all
+    The skewed shuffle is measured at this server's spark.sql.shuffle.partitions and at Spark's default
+    200 (a cluster): one hot key fills one partition however many there are, so skew grows with scale.
+    """
     calls = spark.table('fact_tool_call')
     share = lambda column: (calls.groupBy(column).count().orderBy(F.desc('count')).limit(1)
                             .withColumn('share', F.col('count') / calls.count()).collect()[0])
     agent, tenant = share('agent_id'), share('tenant_id')
     rows = df_api.sessions_with_calls(spark)
+    plans = {'default': explain_text(df_api.a01(spark, broadcast_agents=False), 'simple')}
     with no_broadcast(spark):
-        before_plan = explain_text(df_api.a01(spark, broadcast_agents=False))
-        before_s = best_of(lambda: df_api.a01(spark, broadcast_agents=False).collect())
-    after_plan = explain_text(df_api.a01(spark, broadcast_agents=True))
-    after_s = best_of(lambda: df_api.a01(spark, broadcast_agents=True).collect())
+        before = df_api.a01(spark, broadcast_agents=False)
+        plans['before_simple'], plans['before'] = explain_text(before, 'simple'), explain_text(before)
+        before_s = best_of(lambda: before.collect())
+    after = df_api.a01(spark, broadcast_agents=True)
+    plans['after_simple'], plans['after'] = explain_text(after, 'simple'), explain_text(after)
+    after_s = best_of(lambda: after.collect())
+    by_agent = ('agent_id', 'release_version')
     report = dict(
         hottest_agent=dict(agent_id=agent['agent_id'], tool_calls=agent['count'], share=agent['share']),
         hottest_tenant=dict(tenant_id=tenant['tenant_id'], tool_calls=tenant['count'], share=tenant['share']),
+        default=dict(joins=join_types(plans['default'])),   # top to bottom: the join with dim_agent first
         before=dict(join='sort-merge join on (agent_id, release_version)', seconds_best_of_3=before_s,
-                    shuffle_by_agent=partition_shares(rows, 'agent_id', 'release_version')),
+                    shuffle_by_agent=partition_shares(rows, *by_agent),
+                    shuffle_by_agent_at_200=partition_shares(rows, *by_agent, partitions=200)),
         after=dict(join='broadcast hash join of dim_agent (our hint; a JDBC table has no size estimate, so Spark '
-                        'never broadcasts it on its own); Spark also broadcasts the aggregated tool calls '
+                        'never plans it on its own); Spark also broadcasts the aggregated tool calls '
                         '(Parquet has statistics): the session rows are not shuffled at all',
                    seconds_best_of_3=after_s,
-                   if_hashed_by_session=partition_shares(rows, 'session_id')),   # for comparison: an even key
+                   if_hashed_by_session=partition_shares(rows, 'session_id'),        # for comparison: an even key
+                   if_hashed_by_session_at_200=partition_shares(rows, 'session_id', partitions=200)),
     )
     REPORT_DIR.mkdir(parents=True, exist_ok=True)
-    (REPORT_DIR / 'explain_a01_before.txt').write_text(before_plan)
-    (REPORT_DIR / 'explain_a01_after.txt').write_text(after_plan)
+    for name, plan in plans.items():
+        (REPORT_DIR / f'explain_a01_{name}.txt').write_text(plan)
     (REPORT_DIR / 'skew.json').write_text(json.dumps(report, indent=2) + '\n')
     return report
 

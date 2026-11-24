@@ -34,7 +34,7 @@ DATABASE_URL = os.environ.get("DATABASE_URL") or URL.create(
     database=os.environ.get("POSTGRES_DB", "kestrel_m2"),
 ).render_as_string(hide_password=False)
 
-KAFKA_BOOTSTRAP = os.environ.get("KAFKA_BOOTSTRAP", "localhost:9092")
+KAFKA_BOOTSTRAP = os.environ.get("KAFKA_BOOTSTRAP", "127.0.0.1:9092")   # IPv4: the port is published on 127.0.0.1 only
 RAW_TOPIC = os.environ.get("KAFKA_RAW_TOPIC", "kestrel.agent.events")
 CURATED_TOPIC = os.environ.get("KAFKA_CURATED_TOPIC", "kestrel.agent.events.curated")
 REJECTED_TOPIC = os.environ.get("KAFKA_REJECTED_TOPIC", "kestrel.agent.events.rejected")
