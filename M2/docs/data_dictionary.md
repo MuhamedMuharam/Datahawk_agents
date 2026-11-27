@@ -51,12 +51,12 @@ in force at the fact's own `event_time_utc`, null if the agent's profile has no 
 | `fact_sandbox_decision` | audit line | `(source_file_id, source_line)` | action, decision (ALLOW/DENY), target. The log has no id, so the line is the key |
 | `fact_siem_alert` | alert | `alert_id` | severity, technique, source IP, destination; `flow_id`/`session_id` of the matched flow (null if unmatched), `match_status` (M1's correlation window) |
 | `fact_rejected_record` | rejected record | `(source_file_id, source_line, record_id)` | `reason` (enum), `raw_payload` (JSONB, the record as it arrived), event type, and whatever context could be read. `record_id` is `''` when the record had no id; ids are not foreign keys, so an unknown agent stays representable |
-
 | `stream_activity` | event accepted from the Kafka stream (Task 4) | `event_id` | the curated stream: the activity fields normalised by M1's rules (UTC `event_time_utc`, `ingest_time_utc`, `lateness_s`, `is_late`; canonical tenant; version without `v`; derived status; `quality_flags`), the context keys of the facts (`agent_sk`, `sandbox_profile_id`, `policy_version_applied`, `date_key`, `time_key`, `source_file_id`, `source_line`) and where it was read (`kafka_partition`, `kafka_offset`). No `stated_goal`: it never goes on the stream. Its rejects are in `fact_rejected_record` with `stream_events.json`'s `source_file_id` |
 
 Fact counts on the pack: 100,000 sessions; 409,085 turns; 320,016 tool calls; 42,308 flows;
-183,477 audit decisions; 3,754 alerts; 11,313 rejected records. Session event counts plus the
-flow, audit and alert facts add up to the 1,156,592 canonical events.
+183,477 audit decisions; 3,754 alerts; 11,313 rejected records from the batch files. Session event
+counts plus the flow, audit and alert facts add up to the 1,156,592 canonical events. The stream
+adds 8,961 rows to `stream_activity` and 613 rejects to `fact_rejected_record` (11,926 in total).
 
 ## 4 · Aggregates (rebuilt for every date of each load)
 

@@ -3,8 +3,7 @@
 Every choice the team made in M2 that is in force now: what we decided, why, and where it lives
 in the code. When a decision changes, edit its row so this file always describes the code as it is.
 
-Requirements come from the brief (`Kestrel M2.pdf`) and the course labs. The plan
-([Kestrel_M2_Plan.pdf](Kestrel_M2_Plan.pdf)) is a guide; where it and the brief disagree, the brief wins.
+Requirements come from the brief (`Kestrel M2.pdf`) and the course labs.
 
 | Prefix | Section |
 |---|---|
@@ -28,7 +27,7 @@ Requirements come from the brief (`Kestrel M2.pdf`) and the course labs. The pla
 | S5 | Spark 4.2.1 (as in Lab 7) as a Spark Connect server, with `pyspark-client==4.2.1` (client and server versions match); the Kafka connector jars and the PostgreSQL JDBC driver are downloaded into the image when it is built. The server's start command and settings are in `docker-compose.yml`, as in Lab 7: `local[2]`, `spark.sql.shuffle.partitions=4`, session time zone UTC, `spark.log.level=WARN` | Python jobs share one Spark server; no downloads at every start; the same versions and layout as the lab. One container with 2 cores: 4 shuffle partitions (2 per core, as in Lab 7) instead of the cluster default 200, which would schedule 200 tiny tasks per shuffle; WARN keeps the server log to warnings and errors | `spark/Dockerfile`, `docker-compose.yml` (service `spark`) |
 | S6 | Reject reasons are M1's closed list of 11, in M1's priority order; `first_reason()` picks one; PostgreSQL stores them as the `reject_reason` ENUM | The brief: exactly one enum reason per rejected record; the same order as M1, so counts compare | `contracts/quarantine.py`, `warehouse/schema.sql` |
 | S7 | Silver Parquet keeps UTC nanoseconds; `canonical_activity.parquet`, which Spark reads, is written in UTC microseconds and the write fails if precision would be lost | Spark can't read nanoseconds; truncating silently would change data | `run_batch.write_for_spark` |
-| S8 | The work follows the brief's five tasks; each member commits their own work | Individual work is graded from commits | `docs/Kestrel_M2_Plan.pdf` |
+| S8 | The work follows the brief's five tasks; each member commits their own work | Individual work is graded from commits | the Git history |
 | S9 | One local Python 3.12 environment, `M2/.venv`, with M1's and M2's packages, and one Jupyter kernel `kestrel` ("Kestrel (Python 3.12)") for both milestones' notebooks; commands run from `M2/` as `python -m …` with no `PYTHONPATH` | One environment and one kernel to keep track of; 3.12 is what the Docker image uses and what pyspark-client and confluent-kafka are built for | `README.md` (Run locally), `kestrel_m2/__init__.py` |
 
 ## Task 1 · Contracts

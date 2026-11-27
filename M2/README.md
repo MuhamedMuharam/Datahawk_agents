@@ -1,6 +1,5 @@
 # M2: contracts, warehouse, storage, Kafka and Spark
 
-**Plan:** [docs/Kestrel_M2_Plan.pdf](docs/Kestrel_M2_Plan.pdf): the 5 tasks, how to build each, the schedule.
 **Every decision and why:** [docs/decisions.md](docs/decisions.md).
 
 | Task (brief) | Status | Start reading |
@@ -31,47 +30,55 @@ Every table and column: [docs/data_dictionary.md](docs/data_dictionary.md).
 Current result on the pack: **1,156,592 canonical rows, 11,313 rejected records**, the same
 as M1, and for every file received = accepted + rejected. A halted run exits with code 2.
 
-### What is in `M2/output/`
-
-Everything here is generated: Git ignores the whole folder except the empty `.gitkeep` that keeps
-it in the repository, and any file can be deleted at any time, because the next run writes it
-again. A halted run writes only `quarantine/` and `contracts_report.json`. The `analytics_*` and
-`stream_activity` results are tables in PostgreSQL, not files.
-
-| File or folder | Written by | Read by | What it is |
-|---|---|---|---|
-| `silver/<table>.parquet` (14 files) | `run_batch`, steps 1–5 (`write_outputs`) | the consumer (reference tables), `analytics.run` (model prices), the notebooks | the curated tables after M1's cleaning and the Pandera checks: `activity`, `agents`, `tenants`, `tools`, `tool_aliases`, `model_pricing`, `policies` + its 4 list tables (`policy_tools`, `policy_egress`, `policy_ports`, `policy_fs`), `network_flows`, `sandbox_audit`, `siem_alerts` |
-| `canonical_activity.parquet` | `run_batch`, step 5 (`write_for_spark`) | step 6, the benchmark, notebook 01, `test_warehouse` | one row per accepted event from every source (1,156,592 rows), in UTC microseconds, which Spark can read |
-| `parquet/activity/event_date=<day>/data_0.parquet` (61 folders) | `run_batch`, step 6 (`storage.write_partitioned`) | DuckDB (notebook 02), Spark (A1, A5, metric 9) | the same rows plus `event_date` (the UTC day), one folder per day, rewritten on every run |
-| `quarantine/<raw file>.csv` | `run_batch`, steps 1–5 (`quarantine.write_quarantine`) | people, notebook 01 | every rejected record of that raw file, one file per raw file that had rejects (5 on the pack): `source_file`, `source_line`, `record_id`, `reason` (one of 11), `raw_payload` |
-| `quarantine/pandera_failure_cases.csv` | `run_batch`, step 4 | people | Pandera's own report: one row per failed check (empty when nothing failed) |
-| `contracts_report.json` | `run_batch`, steps 1–5 (`write_report`) | people, notebook 01, `test_contracts` | `status` (passed or halted); per raw file received / accepted / rejected; rejects per reason |
-| `catalog/source_catalog.parquet` | `run_batch`, step 7 (`beyond_tables.catalog`, saved by `load.py`) | notebook 03 | the source-file catalogue of the 11 raw files: path, format, size, row count, SHA-256, duplicate flag (the rows of `dim_source_file`) |
-| `warehouse_report.json` | `run_batch`, step 7 (`load.py`) | people | row count and checksum of each of the 22 warehouse tables, the values the run-twice test compares |
-| `warehouse_failures.csv` | `run_batch`, step 7, only on failure | people | Pandera's report when a warehouse table failed its check and the load was rolled back |
-| `broken_inputs/<file>/` | `run_batch --check-broken-input` (notebook 01) | people | the report and quarantine of one broken-input run |
-| `benchmark/` | notebook 02 (`storage.benchmark`) | notebook 02 (DuckDB) | the same rows five ways, for the CSV vs Parquet benchmark (about 350 MB): `activity.csv`, `activity.parquet`, `activity_sorted.parquet`, `by_event_date/`, `by_hour/` |
-| `stream/tenant_minute.csv` | `python -m kestrel_m2.streaming.windows` | people | the Task 4 bonus: events and denied tool calls per tenant per one-minute window, from the curated topic (notebook 04 computes the same windows without saving them) |
-| `analytics/skew.json` | `analytics.run` and notebook 05 (`run.skew`) | people (`analytics.md` quotes it) | where activity concentrates, A1's join types, its time before and after the skew response (best of 3), and the share of the fullest shuffle partition at 4 and at 200 partitions |
-| `analytics/explain_a01_*.txt` (5 files) | `analytics.run` and notebook 05 (`run.skew`) | notebook 05 (prints them) | A1's physical plan: `default` (no hint), `before` and `after` the skew response, each of the last two in `explain('formatted')` form and as `…_simple.txt` in `explain()` form |
-
 ## Run everything with Docker
 
 From `M2/`, with Docker Desktop running (give it at least 6 GB of memory):
 
 ```bash
-docker compose up --build -d
-docker compose ps -a
-docker compose logs pipeline
+docker compose down -v          # optional: start from an empty database and empty Kafka topics
+docker compose up --build -d    # build the images and start every container
+docker compose ps -a            # the state and exit code of every container
+docker compose logs pipeline    # what the batch pipeline did
+docker compose logs consumer    # what the consumer decided: received = curated + rejected
 ```
 
 No `.env` is needed; to change ports or credentials copy `.env.example` to `.env` first.
-Expected: `postgres`, `kafka` and `spark` healthy, `adminer` running, and `kafka-init`,
-`pipeline`, `producer`, `consumer`, `windows`, `analytics` exited with code 0. The producer
-replays the stream (about 3 minutes); the consumer starts once the batch load is done, reads the
-stream to EOS and prints `received = curated + rejected`; `windows` then runs the Spark bonus,
-and `analytics` runs the ten analyses and eleven metrics in Spark and writes the `analytics_*` tables.
-`docker compose logs consumer` shows what the consumer decided.
+
+**Expected:** `postgres`, `kafka` and `spark` healthy, `adminer` running, and `kafka-init`,
+`pipeline`, `producer`, `consumer`, `windows`, `analytics` exited with code 0.
+`analytics` finishes last: it can keep running for a few minutes after every other one-shot
+container has exited (Spark is computing the ten analyses and the eleven metrics), then it exits
+with code 0. The `analytics_*` tables are complete once it has exited.
+
+### What runs, in order
+
+```
+Block 0  build      the Python image (M1 + M2 code) and the Spark image (Spark 4.2.1 + Kafka connector + JDBC driver)
+Block 1  services   postgres, kafka, spark start and become healthy; adminer starts once postgres is healthy
+Block 2  parallel   pipeline (run_batch, steps 1-7: contracts, Parquet, warehouse)  |  kafka-init (creates the 3 topics)
+Block 3             producer replays stream_events.json into the raw topic at 50 messages a second (about 3 minutes), then EOS
+Block 4             consumer reads the raw topic to EOS: curated topic + stream_activity, rejected topic + fact_rejected_record
+Block 5  parallel   windows (the bonus, Spark)  |  analytics (Task 5, Spark; finishes last)
+```
+
+The producer and the batch pipeline run at the same time. The consumer waits for the pipeline,
+because it writes into the warehouse; if the producer is still replaying, the consumer keeps
+reading until it sees EOS.
+
+### The containers
+
+| Container | Kind | What it does | Waits for |
+|---|---|---|---|
+| `postgres` | service | PostgreSQL 17: the warehouse (star schema, `stream_activity`, `analytics_*` tables) | nothing |
+| `adminer` | service | a web page to browse the warehouse | `postgres` healthy |
+| `kafka` | service | one Kafka broker in KRaft mode; topics are never created automatically | nothing |
+| `spark` | service | the Spark Connect server (`local[2]`, 4 shuffle partitions, UTC); reads PostgreSQL over JDBC and Kafka directly | nothing |
+| `kafka-init` | one-shot | creates the raw, curated and rejected topics, 3 partitions each, then exits | `kafka` healthy |
+| `pipeline` | one-shot | `run_batch`: the 9 raw files → Pydantic → M1 cleaning → Pandera → partitioned Parquet → warehouse load; also builds the Python image the other one-shot containers use | `postgres` healthy |
+| `producer` | one-shot | replays `stream_events.json` into the raw topic, keyed by `session_id`, ending with EOS | `kafka-init` finished |
+| `consumer` | one-shot | validates each message, deduplicates on `event_id`, applies the 60 s watermark, writes accepted records to the curated topic and `stream_activity` and rejects (one reason each) to the rejected topic and `fact_rejected_record`, then commits the offsets | `kafka-init` and `pipeline` finished |
+| `windows` | one-shot | the bonus: events and denied tool calls per tenant per one-minute window over the curated topic, in Spark → `output/stream/tenant_minute.csv` | `spark` healthy, `consumer` finished |
+| `analytics` | one-shot | Task 5: the ten analyses, the skew measurement and plans, the eleven metrics → `analytics_*` tables | `spark` healthy, `pipeline` and `consumer` finished |
 
 | Service | From your laptop | Inside Compose |
 |---|---|---|
@@ -149,13 +156,31 @@ The other broken inputs are `malformed_timestamps.parquet` and `duplicate_batch.
 [broken_inputs/README.md](broken_inputs/README.md) lists what each one breaks.
 The notebooks are in `notebooks/`: open one and pick the **Kestrel (Python 3.12)** kernel.
 
+### All the deliverables, step by step
+
+From `M2/`, in the order the tasks are read:
+
+1. `docker compose down -v` (optional: an empty database and empty topics)
+2. `docker compose up -d postgres adminer kafka kafka-init spark`
+3. `.venv\Scripts\activate.bat` (macOS / Linux: `source .venv/bin/activate`)
+4. `python -m kestrel_m2.run_batch`: steps 1–7, loads the warehouse
+5. notebook **01**: the contracts and the broken-input runs (Task 1)
+6. notebook **02**: the warehouse, the second load, the Parquet vs CSV benchmark and DuckDB (Task 2)
+7. notebook **03**: the policies flattened in DuckDB and the source-file catalogue (Task 3)
+8. notebook **04**: runs the producer and the consumer itself, the late-start test, the watermark and the windows (Task 4)
+9. notebook **05**: the ten analyses, the plans and the eleven metrics in Spark, about 4 minutes (Task 5)
+10. `python -m unittest discover -s tests`, then `python -m tests.test_idempotency` (the run-twice test, about 5 minutes)
+
+Notebook 04 computes the one-minute windows but does not save them. If you need
+`output/stream/tenant_minute.csv`, run `python -m kestrel_m2.streaming.windows` after notebook 04.
+
 No `PYTHONPATH` is needed: `kestrel_m2` finds M1's `kestrel_clean` in the repository by itself.
 Inside Docker the same commands run as
 `docker compose run --rm --no-deps pipeline python -m kestrel_m2.run_batch --no-db`.
 
 ## Folder layout
 
-One folder per task of the brief. **✓** = in its final form; *planned* = arrives with that task.
+One folder per task of the brief. **✓** = in its final form.
 
 ```
 M2/
@@ -172,15 +197,32 @@ M2/
 ├─ notebooks/              01_contracts ✓ · 02_warehouse ✓ · 03_beyond_tables ✓ · 04_streaming ✓ · 05_analytics ✓
 ├─ tests/                  test_contracts ✓ · test_warehouse ✓ · test_storage ✓ · test_beyond_tables ✓ · test_streaming ✓ · test_analytics ✓ · test_idempotency ✓ (the run-twice test)
 ├─ broken_inputs/ ✓   [1]  the deliberately broken files
-├─ docs/                   Kestrel_M2_Plan.pdf ✓ · decisions.md ✓ · data_dictionary.md ✓ · contracts.md ✓ · warehouse.md ✓ · beyond_tables.md ✓ · streaming.md ✓ · analytics.md ✓
-└─ output/                 generated (see above)
+├─ docs/                   decisions.md ✓ · data_dictionary.md ✓ · contracts.md ✓ · warehouse.md ✓ · beyond_tables.md ✓ · streaming.md ✓ · analytics.md ✓
+└─ output/                 generated (see below)
 ```
 
 M2 imports M1's `kestrel_clean` and never changes it.
 
-## References
+## What is in `M2/output/`
 
-- [Pydantic validators](https://docs.pydantic.dev/latest/concepts/validators/), [Pandera DataFrameModel](https://pandera.readthedocs.io/en/stable/dataframe_models.html)
-- [Apache Kafka single-node KRaft example](https://github.com/apache/kafka/blob/trunk/docker/examples/docker-compose-files/single-node/plaintext/docker-compose.yml)
-- [Spark Connect 4.2.1](https://spark.apache.org/docs/4.2.1/spark-connect-overview.html)
-- [PyArrow `write_table`](https://arrow.apache.org/docs/python/generated/pyarrow.parquet.write_table.html): microsecond timestamps with truncation forbidden
+Everything here is generated: Git ignores the whole folder except the empty `.gitkeep` that keeps
+it in the repository, and any file can be deleted at any time, because the next run writes it
+again. A halted run writes only `quarantine/` and `contracts_report.json`. The `analytics_*` and
+`stream_activity` results are tables in PostgreSQL, not files.
+
+| File or folder | Written by | Read by | What it is |
+|---|---|---|---|
+| `silver/<table>.parquet` (14 files) | `run_batch`, steps 1–5 (`write_outputs`) | the consumer (reference tables), `analytics.run` (model prices), the notebooks | the curated tables after M1's cleaning and the Pandera checks: `activity`, `agents`, `tenants`, `tools`, `tool_aliases`, `model_pricing`, `policies` + its 4 list tables (`policy_tools`, `policy_egress`, `policy_ports`, `policy_fs`), `network_flows`, `sandbox_audit`, `siem_alerts` |
+| `canonical_activity.parquet` | `run_batch`, step 5 (`write_for_spark`) | step 6, the benchmark, notebook 01, `test_warehouse` | one row per accepted event from every source (1,156,592 rows), in UTC microseconds, which Spark can read |
+| `parquet/activity/event_date=<day>/data_0.parquet` (61 folders) | `run_batch`, step 6 (`storage.write_partitioned`) | DuckDB (notebook 02), Spark (A1, A5, metric 9) | the same rows plus `event_date` (the UTC day), one folder per day, rewritten on every run |
+| `quarantine/<raw file>.csv` | `run_batch`, steps 1–5 (`quarantine.write_quarantine`) | people, notebook 01 | every rejected record of that raw file, one file per raw file that had rejects (5 on the pack): `source_file`, `source_line`, `record_id`, `reason` (one of 11), `raw_payload` |
+| `quarantine/pandera_failure_cases.csv` | `run_batch`, step 4 | people | Pandera's own report: one row per failed check (empty when nothing failed) |
+| `contracts_report.json` | `run_batch`, steps 1–5 (`write_report`) | people, notebook 01, `test_contracts` | `status` (passed or halted); per raw file received / accepted / rejected; rejects per reason |
+| `catalog/source_catalog.parquet` | `run_batch`, step 7 (`beyond_tables.catalog`, saved by `load.py`) | notebook 03 | the source-file catalogue of the 11 raw files: path, format, size, row count, SHA-256, duplicate flag (the rows of `dim_source_file`) |
+| `warehouse_report.json` | `run_batch`, step 7 (`load.py`) | people | row count and checksum of each of the 22 warehouse tables, the values the run-twice test compares |
+| `warehouse_failures.csv` | `run_batch`, step 7, only on failure | people | Pandera's report when a warehouse table failed its check and the load was rolled back |
+| `broken_inputs/<file>/` | `run_batch --check-broken-input` (notebook 01) | people | the report and quarantine of one broken-input run |
+| `benchmark/` | notebook 02 (`storage.benchmark`) | notebook 02 (DuckDB) | the same rows five ways, for the CSV vs Parquet benchmark (about 350 MB): `activity.csv`, `activity.parquet`, `activity_sorted.parquet`, `by_event_date/`, `by_hour/` |
+| `stream/tenant_minute.csv` | `python -m kestrel_m2.streaming.windows` | people | the Task 4 bonus: events and denied tool calls per tenant per one-minute window, from the curated topic (notebook 04 computes the same windows without saving them) |
+| `analytics/skew.json` | `analytics.run` and notebook 05 (`run.skew`) | people (`analytics.md` quotes it) | where activity concentrates, A1's join types, its time before and after the skew response (best of 3), and the share of the fullest shuffle partition at 4 and at 200 partitions |
+| `analytics/explain_a01_*.txt` (5 files) | `analytics.run` and notebook 05 (`run.skew`) | notebook 05 (prints them) | A1's physical plan: `default` (no hint), `before` and `after` the skew response, each of the last two in `explain('formatted')` form and as `…_simple.txt` in `explain()` form |
