@@ -1,0 +1,281 @@
+{
+ "run1_clean": {
+  "airflow_run_id": "run_1_clean",
+  "tasks": [
+   {
+    "task_id": "ingest",
+    "state": "success",
+    "try_number": 1,
+    "start_date": "2026-12-02T23:50:22.465578+00:00",
+    "end_date": "2026-12-02T23:50:38.204836+00:00",
+    "duration_s": 15.7
+   },
+   {
+    "task_id": "validate",
+    "state": "success",
+    "try_number": 1,
+    "start_date": "2026-12-02T23:50:39.440982+00:00",
+    "end_date": "2026-12-02T23:51:17.297579+00:00",
+    "duration_s": 37.9
+   },
+   {
+    "task_id": "clean_integrate",
+    "state": "success",
+    "try_number": 1,
+    "start_date": "2026-12-02T23:51:17.863585+00:00",
+    "end_date": "2026-12-02T23:52:34.306604+00:00",
+    "duration_s": 76.4
+   },
+   {
+    "task_id": "warehouse_load",
+    "state": "success",
+    "try_number": 1,
+    "start_date": "2026-12-02T23:52:35.564158+00:00",
+    "end_date": "2026-12-02T23:55:07.409723+00:00",
+    "duration_s": 151.8
+   },
+   {
+    "task_id": "stream_analytics.create_topics",
+    "state": "success",
+    "try_number": 1,
+    "start_date": "2026-12-02T23:55:08.084209+00:00",
+    "end_date": "2026-12-02T23:55:10.362343+00:00",
+    "duration_s": 2.3
+   },
+   {
+    "task_id": "stream_analytics.replay",
+    "state": "success",
+    "try_number": 1,
+    "start_date": "2026-12-02T23:55:10.885806+00:00",
+    "end_date": "2026-12-02T23:58:25.098395+00:00",
+    "duration_s": 194.2
+   },
+   {
+    "task_id": "stream_analytics.consume",
+    "state": "success",
+    "try_number": 1,
+    "start_date": "2026-12-02T23:58:25.405192+00:00",
+    "end_date": "2026-12-02T23:59:47.013529+00:00",
+    "duration_s": 81.6
+   },
+   {
+    "task_id": "stream_analytics.spark_analyses",
+    "state": "success",
+    "try_number": 1,
+    "start_date": "2026-12-02T23:59:48.128154+00:00",
+    "end_date": "2026-12-03T00:02:34.358789+00:00",
+    "duration_s": 166.2
+   },
+   {
+    "task_id": "metrics",
+    "state": "success",
+    "try_number": 1,
+    "start_date": "2026-12-03T00:02:35.632772+00:00",
+    "end_date": "2026-12-03T00:03:06.390791+00:00",
+    "duration_s": 30.8
+   },
+   {
+    "task_id": "dashboard_prep",
+    "state": "success",
+    "try_number": 1,
+    "start_date": "2026-12-03T00:03:07.199193+00:00",
+    "end_date": "2026-12-03T00:03:21.954128+00:00",
+    "duration_s": 14.8
+   },
+   {
+    "task_id": "checks",
+    "state": "success",
+    "try_number": 1,
+    "start_date": "2026-12-03T00:03:23.253737+00:00",
+    "end_date": "2026-12-03T00:10:59.106170+00:00",
+    "duration_s": 455.9
+   }
+  ]
+ },
+ "run2_fail_once": {
+  "airflow_run_id": "run_3_fail_once",
+  "tasks": [
+   {
+    "task_id": "ingest",
+    "state": "success",
+    "try_number": 1,
+    "start_date": "2026-12-03T00:55:05.997053+00:00",
+    "end_date": "2026-12-03T00:55:18.619512+00:00",
+    "duration_s": 12.6
+   },
+   {
+    "task_id": "validate",
+    "state": "success",
+    "try_number": 1,
+    "start_date": "2026-12-03T00:55:18.954799+00:00",
+    "end_date": "2026-12-03T00:55:51.158400+00:00",
+    "duration_s": 32.2
+   },
+   {
+    "task_id": "clean_integrate",
+    "state": "success",
+    "try_number": 1,
+    "start_date": "2026-12-03T00:55:51.559679+00:00",
+    "end_date": "2026-12-03T00:56:44.997760+00:00",
+    "duration_s": 53.4
+   },
+   {
+    "task_id": "warehouse_load",
+    "state": "success",
+    "try_number": 2,
+    "start_date": "2026-12-03T00:59:13.875226+00:00",
+    "end_date": "2026-12-03T01:01:18.790887+00:00",
+    "duration_s": 124.9
+   },
+   {
+    "task_id": "stream_analytics.create_topics",
+    "state": "success",
+    "try_number": 1,
+    "start_date": "2026-12-03T01:01:19.320357+00:00",
+    "end_date": "2026-12-03T01:01:22.202689+00:00",
+    "duration_s": 2.9
+   },
+   {
+    "task_id": "stream_analytics.replay",
+    "state": "success",
+    "try_number": 1,
+    "start_date": "2026-12-03T01:01:23.412141+00:00",
+    "end_date": "2026-12-03T01:04:38.369636+00:00",
+    "duration_s": 195
+   },
+   {
+    "task_id": "stream_analytics.consume",
+    "state": "success",
+    "try_number": 1,
+    "start_date": "2026-12-03T01:04:39.322435+00:00",
+    "end_date": "2026-12-03T01:05:38.140988+00:00",
+    "duration_s": 58.8
+   },
+   {
+    "task_id": "stream_analytics.spark_analyses",
+    "state": "success",
+    "try_number": 1,
+    "start_date": "2026-12-03T01:05:38.954143+00:00",
+    "end_date": "2026-12-03T01:07:54.462745+00:00",
+    "duration_s": 135.5
+   },
+   {
+    "task_id": "metrics",
+    "state": "success",
+    "try_number": 1,
+    "start_date": "2026-12-03T01:07:55.300297+00:00",
+    "end_date": "2026-12-03T01:08:17.683106+00:00",
+    "duration_s": 22.4
+   },
+   {
+    "task_id": "dashboard_prep",
+    "state": "success",
+    "try_number": 1,
+    "start_date": "2026-12-03T01:08:18.629449+00:00",
+    "end_date": "2026-12-03T01:08:29.909160+00:00",
+    "duration_s": 11.3
+   },
+   {
+    "task_id": "checks",
+    "state": "success",
+    "try_number": 1,
+    "start_date": "2026-12-03T01:08:30.685336+00:00",
+    "end_date": "2026-12-03T01:15:01.719044+00:00",
+    "duration_s": 391
+   }
+  ]
+ },
+ "run3_rerun": {
+  "airflow_run_id": "run_4_rerun",
+  "tasks": [
+   {
+    "task_id": "ingest",
+    "state": "success",
+    "try_number": 1,
+    "start_date": "2026-12-03T01:15:52.701027+00:00",
+    "end_date": "2026-12-03T01:16:05.244240+00:00",
+    "duration_s": 12.5
+   },
+   {
+    "task_id": "validate",
+    "state": "success",
+    "try_number": 1,
+    "start_date": "2026-12-03T01:16:06.566080+00:00",
+    "end_date": "2026-12-03T01:16:38.442156+00:00",
+    "duration_s": 31.9
+   },
+   {
+    "task_id": "clean_integrate",
+    "state": "success",
+    "try_number": 1,
+    "start_date": "2026-12-03T01:16:38.898128+00:00",
+    "end_date": "2026-12-03T01:17:33.558811+00:00",
+    "duration_s": 54.7
+   },
+   {
+    "task_id": "warehouse_load",
+    "state": "success",
+    "try_number": 1,
+    "start_date": "2026-12-03T01:17:34.785460+00:00",
+    "end_date": "2026-12-03T01:19:01.642957+00:00",
+    "duration_s": 86.9
+   },
+   {
+    "task_id": "stream_analytics.create_topics",
+    "state": "success",
+    "try_number": 1,
+    "start_date": "2026-12-03T01:19:02.834350+00:00",
+    "end_date": "2026-12-03T01:19:05.271933+00:00",
+    "duration_s": 2.4
+   },
+   {
+    "task_id": "stream_analytics.replay",
+    "state": "success",
+    "try_number": 1,
+    "start_date": "2026-12-03T01:19:05.772011+00:00",
+    "end_date": "2026-12-03T01:22:19.994350+00:00",
+    "duration_s": 194.2
+   },
+   {
+    "task_id": "stream_analytics.consume",
+    "state": "success",
+    "try_number": 1,
+    "start_date": "2026-12-03T01:22:20.456385+00:00",
+    "end_date": "2026-12-03T01:22:24.648633+00:00",
+    "duration_s": 4.2
+   },
+   {
+    "task_id": "stream_analytics.spark_analyses",
+    "state": "success",
+    "try_number": 1,
+    "start_date": "2026-12-03T01:22:25.820639+00:00",
+    "end_date": "2026-12-03T01:24:10.447218+00:00",
+    "duration_s": 104.6
+   },
+   {
+    "task_id": "metrics",
+    "state": "success",
+    "try_number": 1,
+    "start_date": "2026-12-03T01:24:11.334434+00:00",
+    "end_date": "2026-12-03T01:24:30.526753+00:00",
+    "duration_s": 19.2
+   },
+   {
+    "task_id": "dashboard_prep",
+    "state": "success",
+    "try_number": 1,
+    "start_date": "2026-12-03T01:24:31.685671+00:00",
+    "end_date": "2026-12-03T01:24:38.521191+00:00",
+    "duration_s": 6.8
+   },
+   {
+    "task_id": "checks",
+    "state": "success",
+    "try_number": 1,
+    "start_date": "2026-12-03T01:24:38.781086+00:00",
+    "end_date": "2026-12-03T01:31:20.106103+00:00",
+    "duration_s": 401.3
+   }
+  ]
+ }
+}

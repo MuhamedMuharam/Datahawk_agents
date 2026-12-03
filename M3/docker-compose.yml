@@ -1,0 +1,228 @@
+name: kestrel-m3
+
+# M3's stack: the M2 services (PostgreSQL, Adminer, Kafka, Spark) plus Airflow, which runs the whole
+# pipeline as the DAG kestrel_pipeline, with its own PostgreSQL for its metadata (as in Lab 8: the
+# warehouse and Airflow never share a server). Ports differ from M2's, so both stacks can run side by side.
+#
+#   docker compose up --build -d        build the images and start everything
+#   http://localhost:8080               Airflow (airflow / airflow): trigger kestrel_pipeline
+#   docker compose exec airflow-scheduler airflow dags trigger kestrel_pipeline     the same, from a terminal
+#   docker compose down                 stop; add -v to also delete the database and Kafka volumes
+
+x-airflow: &airflow
+  image: kestrel-m3-airflow:local
+  build:
+    context: ..
+    dockerfile: M3/airflow/Dockerfile
+  environment: &airflow-env
+    # Airflow (trimmed from Lab 8's file: LocalExecutor, so no Redis, Celery worker or Flower)
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__PARALLELISM: 2
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:${AIRFLOW_DB_PASSWORD:-airflow-metadata-local}@airflow-postgres:5432/airflow
+    AIRFLOW__CORE__FERNET_KEY: ''
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: 'false'
+    AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+    AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: 'true'
+    AIRFLOW__WEBSERVER__SECRET_KEY: kestrel-m3-local
+    AIRFLOW__API__AUTH_BACKENDS: 'airflow.api.auth.backend.basic_auth,airflow.api.auth.backend.session'
+    # Kestrel: what the tasks (M1/M2 code in /opt/kestrel/venv) read, as in M2's compose file
+    PYTHONUNBUFFERED: '1'
+    PYTHONDONTWRITEBYTECODE: '1'
+    KESTREL_DATA_DIR: /data/raw
+    KESTREL_OUTPUT_DIR: /opt/kestrel/M3/output/pipeline
+    SPARK_OUTPUT_DIR: /opt/kestrel/M3/output/pipeline
+    POSTGRES_HOST: postgres
+    POSTGRES_PORT: '5432'
+    POSTGRES_USER: ${POSTGRES_USER:-kestrel}
+    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-datahawk-local}
+    POSTGRES_DB: ${POSTGRES_DB:-kestrel}
+    KAFKA_BOOTSTRAP: kafka:19092
+    SPARK_KAFKA_BOOTSTRAP: kafka:19092
+    SPARK_REMOTE: sc://spark:15002
+    STREAM_RATE: ${STREAM_RATE:-50}
+  volumes:
+    - ./airflow/dags:/opt/airflow/dags
+    - ./airflow/logs:/opt/airflow/logs
+    - ../M1:/opt/kestrel/M1:ro
+    - ../M2:/opt/kestrel/M2:ro
+    - .:/opt/kestrel/M3:ro
+    - ./output:/opt/kestrel/M3/output
+    - ${KESTREL_DATA_HOST_DIR:-../kestrel-telemetry-pack-v1}:/data/raw:ro
+  user: '${AIRFLOW_UID:-50000}:0'
+  depends_on: &airflow-depends
+    airflow-postgres:
+      condition: service_healthy
+    postgres:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: postgres:17.11
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-kestrel}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-datahawk-local}
+      POSTGRES_DB: ${POSTGRES_DB:-kestrel}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5435}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro   # read-only role, B2's database
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  airflow-postgres:
+    # Airflow's own metadata (DAG runs, task states, Variables): a separate server from the warehouse,
+    # with its own user and volume. Not published: only the Airflow containers reach it.
+    image: postgres:17.11
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: ${AIRFLOW_DB_PASSWORD:-airflow-metadata-local}
+      POSTGRES_DB: airflow
+    volumes:
+      - airflow-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U airflow -d airflow"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  adminer:
+    image: adminer:5.5.1
+    ports:
+      - "127.0.0.1:${ADMINER_PORT:-8082}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  kafka:
+    image: apache/kafka:4.4.0
+    ports:
+      - "127.0.0.1:${KAFKA_PORT:-9093}:9092"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_LISTENERS: INTERNAL://:19092,EXTERNAL://:9092,CONTROLLER://:29093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:19092,EXTERNAL://127.0.0.1:${KAFKA_PORT:-9093}
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:29093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"     # topics come from the DAG's create_topics task
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+    volumes:
+      - kafkadata:/var/lib/kafka/data
+    healthcheck:
+      test: [CMD-SHELL, "/opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --list >/dev/null"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 20s
+
+  spark:
+    # M2's Spark Connect server (Spark 4.2.1, Kafka connector, PostgreSQL JDBC driver), same settings.
+    # It reads the Parquet files the tasks write, at the same path as the tasks see them.
+    image: kestrel-m3-spark:local
+    build: ../M2/spark
+    command: >
+      /opt/spark/sbin/start-connect-server.sh
+      --master local[2]
+      --conf spark.sql.shuffle.partitions=4
+      --conf spark.sql.session.timeZone=UTC
+      --conf spark.log.level=WARN
+    environment:
+      SPARK_NO_DAEMONIZE: "true"
+    ports:
+      - "127.0.0.1:${SPARK_CONNECT_PORT:-15003}:15002"
+      - "127.0.0.1:${SPARK_UI_PORT:-4041}:4040"
+    volumes:
+      - ./output/pipeline:/opt/kestrel/M3/output/pipeline
+    healthcheck:
+      test: [CMD-SHELL, "bash -c 'echo > /dev/tcp/127.0.0.1/15002'"]
+      interval: 10s
+      timeout: 3s
+      retries: 30
+      start_period: 30s
+
+  airflow-init:
+    # One-shot: creates Airflow's tables in airflow-postgres and the UI user airflow / airflow, then exits.
+    <<: *airflow
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        mkdir -p /sources/airflow/logs /sources/output/pipeline /sources/output/checks
+        chown -R "${AIRFLOW_UID:-50000}:0" /sources/airflow/logs /sources/output
+        exec /entrypoint airflow version
+    environment:
+      <<: *airflow-env
+      _AIRFLOW_DB_MIGRATE: 'true'
+      _AIRFLOW_WWW_USER_CREATE: 'true'
+      _AIRFLOW_WWW_USER_USERNAME: ${_AIRFLOW_WWW_USER_USERNAME:-airflow}
+      _AIRFLOW_WWW_USER_PASSWORD: ${_AIRFLOW_WWW_USER_PASSWORD:-airflow}
+    user: '0:0'
+    volumes:
+      - .:/sources
+    restart: "no"
+
+  airflow-scheduler:
+    # Schedules the DAG and, with LocalExecutor, runs its tasks as local processes.
+    <<: *airflow
+    command: scheduler
+    healthcheck:
+      test: [CMD, curl, --fail, "http://localhost:8974/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: always
+    depends_on:
+      <<: *airflow-depends
+      airflow-init:
+        condition: service_completed_successfully
+      kafka:
+        condition: service_healthy
+      spark:
+        condition: service_healthy
+
+  airflow-webserver:
+    # The UI: Graph view, task logs, Variables (FAIL_ONCE), Trigger.
+    <<: *airflow
+    command: webserver
+    ports:
+      - "127.0.0.1:${AIRFLOW_PORT:-8080}:8080"
+    healthcheck:
+      test: [CMD, curl, --fail, "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: always
+    depends_on:
+      <<: *airflow-depends
+      airflow-init:
+        condition: service_completed_successfully
+
+  dashboard:
+    # Task 2: the Streamlit dashboard, read-only (kestrel_reader). http://localhost:8501
+    build: ./dashboard
+    environment:
+      DASHBOARD_DATABASE_URL: postgresql+psycopg://kestrel_reader:kestrel_reader@postgres:5432/${POSTGRES_DB:-kestrel}
+    ports:
+      - "127.0.0.1:${DASHBOARD_PORT:-8501}:8501"
+    restart: always
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  airflow-pgdata:
+  kafkadata:

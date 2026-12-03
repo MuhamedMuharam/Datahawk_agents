@@ -1,0 +1,6 @@
+# The dashboard's own image (dashboard/Dockerfile). Python 3.12; the same versions as Lab 9 and M1.
+streamlit==1.67.0
+plotly==7.1.0
+pandas==2.2.3
+SQLAlchemy==2.0.36
+psycopg[binary]==3.2.3

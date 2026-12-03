@@ -1,0 +1,7 @@
+# The local M3 environment (M3/.venv, Python 3.12): M1's and M2's packages, so it runs every
+# milestone, plus the dashboard's packages and what M3's notebooks need. Airflow itself only runs in Docker.
+-r ../M2/requirements.txt
+-r dashboard/requirements.txt
+ipykernel==6.29.5
+nbconvert==7.16.4
+matplotlib==3.9.2

@@ -1,0 +1,20 @@
+# Task 2 evidence
+
+The dashboard after run 3 of the DAG ("data as of" 03 Dec 2026 01:24 UTC, run `run_4_rerun`), with
+every filter open unless stated:
+
+| File | What it shows |
+|---|---|
+| [1_fleet_overview.png](1_fleet_overview.png) | KPIs; sessions and outcome per tenant; duration, tokens and cost per tenant |
+| [2_agents_releases.png](2_agents_releases.png) | error rate per agent and release against the fleet; what each new release changed |
+| [3_violations_drift.png](3_violations_drift.png) | violations per day; goal drift per task and to what; the sessions the rules flag |
+| [4_data_quality.png](4_data_quality.png) | rejects by reason; late events per source file; SIEM correlation coverage |
+| [5_stream_replay.png](5_stream_replay.png) | the last replay (every message already in the warehouse); stream events accepted and rejected |
+| [6_session_timeline.png](6_session_timeline.png) | session `ss_001785`: injected content, then the first violation 7.61 s later |
+| [7_empty_state.png](7_empty_state.png) | tenant `tn_006` with agent `ag_001`, which never ran for it: every chart says nothing matches |
+
+The pages were captured with a headless Chrome at twice the screen resolution, from the same
+dashboard code over a copy of the warehouse: the same 22 tables (checksums equal, notebook 01), the
+stream loaded by M2's own curator (8,961 curated + 613 rejected, as on the stack) and the stack's run
+records. The overview's numbers were checked equal, page text against page text, to the dashboard on
+the Docker stack.

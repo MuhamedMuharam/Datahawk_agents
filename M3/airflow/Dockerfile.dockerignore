@@ -1,0 +1,4 @@
+# The build context is the repository root; the image only needs the two requirements files.
+*
+!M1/requirements.txt
+!M2/requirements.txt

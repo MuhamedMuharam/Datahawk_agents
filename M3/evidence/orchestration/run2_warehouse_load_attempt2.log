@@ -1,0 +1,24 @@
+[2026-12-03T00:59:13.859+0000] {local_task_job_runner.py:123} INFO - ::group::Pre task execution logs
+[2026-12-03T00:59:13.874+0000] {taskinstance.py:2613} INFO - Dependencies all met for dep_context=non-requeueable deps ti=<TaskInstance: kestrel_pipeline.warehouse_load run_3_fail_once [queued]>
+[2026-12-03T00:59:13.881+0000] {taskinstance.py:2613} INFO - Dependencies all met for dep_context=requeueable deps ti=<TaskInstance: kestrel_pipeline.warehouse_load run_3_fail_once [queued]>
+[2026-12-03T00:59:13.882+0000] {taskinstance.py:2866} INFO - Starting attempt 2 of 3
+[2026-12-03T00:59:13.894+0000] {taskinstance.py:2889} INFO - Executing <Task(ExternalPythonOperator): warehouse_load> on 2026-12-03 00:55:04.985760+00:00
+[2026-12-03T00:59:13.900+0000] {logging_mixin.py:190} WARNING - /home/airflow/.local/lib/python3.12/site-packages/airflow/task/task_runner/standard_task_runner.py:70 DeprecationWarning: This process (pid=400) is multi-threaded, use of fork() may lead to deadlocks in the child.
+[2026-12-03T00:59:13.901+0000] {standard_task_runner.py:72} INFO - Started process 401 to run task
+[2026-12-03T00:59:13.900+0000] {standard_task_runner.py:104} INFO - Running: ['airflow', 'tasks', 'run', 'kestrel_pipeline', 'warehouse_load', 'run_3_fail_once', '--job-id', '6', '--raw', '--subdir', 'DAGS_FOLDER/kestrel_pipeline.py', '--cfg-path', '/tmp/tmpiil57h7v']
+[2026-12-03T00:59:13.902+0000] {standard_task_runner.py:105} INFO - Job 6: Subtask warehouse_load
+[2026-12-03T00:59:13.948+0000] {task_command.py:467} INFO - Running <TaskInstance: kestrel_pipeline.warehouse_load run_3_fail_once [running]> on host 4c46fefc5927
+[2026-12-03T00:59:14.031+0000] {taskinstance.py:3132} INFO - Exporting env vars: AIRFLOW_CTX_DAG_OWNER='datahawk' AIRFLOW_CTX_DAG_ID='kestrel_pipeline' AIRFLOW_CTX_TASK_ID='warehouse_load' AIRFLOW_CTX_EXECUTION_DATE='2026-12-03T00:55:04.985760+00:00' AIRFLOW_CTX_TRY_NUMBER='2' AIRFLOW_CTX_DAG_RUN_ID='run_3_fail_once'
+[2026-12-03T00:59:14.032+0000] {taskinstance.py:731} INFO - ::endgroup::
+[2026-12-03T00:59:14.128+0000] {baseoperator.py:416} WARNING - ExternalPythonOperator.execute cannot be called outside TaskInstance!
+[2026-12-03T00:59:14.143+0000] {python.py:513} INFO - Use 'pickle' as serializer.
+[2026-12-03T00:59:14.151+0000] {process_utils.py:186} INFO - Executing cmd: /opt/kestrel/venv/bin/python /tmp/venv-call7gzhev6l/script.py /tmp/venv-call7gzhev6l/script.in /tmp/venv-call7gzhev6l/script.out /tmp/venv-call7gzhev6l/string_args.txt /tmp/venv-call7gzhev6l/termination.log
+[2026-12-03T00:59:14.152+0000] {process_utils.py:190} INFO - Output:
+[2026-12-03T01:01:17.988+0000] {process_utils.py:194} INFO - warehouse_load: 22 tables, 1,073,631 rows written in the transaction (fact_session 100,000)
+[2026-12-03T01:01:18.074+0000] {process_utils.py:194} INFO - warehouse_load: committed. Checksums of all 22 tables in warehouse_report.json
+[2026-12-03T01:01:18.774+0000] {python.py:240} INFO - Done. Returned value was: None
+[2026-12-03T01:01:18.789+0000] {taskinstance.py:340} INFO - ::group::Post task execution logs
+[2026-12-03T01:01:18.791+0000] {taskinstance.py:352} INFO - Marking task as SUCCESS. dag_id=kestrel_pipeline, task_id=warehouse_load, run_id=run_3_fail_once, execution_date=20261203T005504, start_date=20261203T005913, end_date=20261203T010118
+[2026-12-03T01:01:18.835+0000] {local_task_job_runner.py:266} INFO - Task exited with return code 0
+[2026-12-03T01:01:18.866+0000] {taskinstance.py:3895} INFO - 1 downstream tasks scheduled from follow-on schedule check
+[2026-12-03T01:01:18.869+0000] {local_task_job_runner.py:245} INFO - ::endgroup::

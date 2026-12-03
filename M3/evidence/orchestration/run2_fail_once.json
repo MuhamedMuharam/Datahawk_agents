@@ -1,0 +1,386 @@
+{
+  "run_id": "run_3_fail_once",
+  "run_twice": "passed",
+  "compared": "first checked run: this snapshot is the baseline",
+  "reconciliation": [
+    {
+      "file": "agent_activity.parquet",
+      "in_file": 937752,
+      "received": 937752,
+      "rejected": 10699,
+      "ok": true
+    },
+    {
+      "file": "agents.csv",
+      "in_file": 22,
+      "received": 22,
+      "rejected": 1,
+      "ok": true
+    },
+    {
+      "file": "model_pricing.csv",
+      "in_file": 5,
+      "received": 5,
+      "rejected": 0,
+      "ok": true
+    },
+    {
+      "file": "network_flows.csv",
+      "in_file": 42392,
+      "received": 42392,
+      "rejected": 84,
+      "ok": true
+    },
+    {
+      "file": "sandbox_audit.log",
+      "in_file": 184005,
+      "received": 184005,
+      "rejected": 528,
+      "ok": true
+    },
+    {
+      "file": "sandbox_policies.json",
+      "in_file": 10,
+      "received": 10,
+      "rejected": 0,
+      "ok": true
+    },
+    {
+      "file": "siem_alerts.json",
+      "in_file": 3754,
+      "received": 3754,
+      "rejected": 0,
+      "ok": true
+    },
+    {
+      "file": "tenants.csv",
+      "in_file": 6,
+      "received": 6,
+      "rejected": 0,
+      "ok": true
+    },
+    {
+      "file": "tools.csv",
+      "in_file": 18,
+      "received": 18,
+      "rejected": 1,
+      "ok": true
+    },
+    {
+      "file": "stream_events.json",
+      "in_file": 9574,
+      "received": 9574,
+      "rejected": 613,
+      "ok": true
+    }
+  ],
+  "problems": [],
+  "snapshot": {
+    "warehouse": {
+      "dim_source_file": {
+        "count": 11,
+        "checksum": "e22994f7ada7c36589c0d4a716594f46"
+      },
+      "dim_tenant": {
+        "count": 5,
+        "checksum": "3d4898ded317c689fe0a4bdcac71543a"
+      },
+      "dim_agent": {
+        "count": 21,
+        "checksum": "a14646fc40b29181b76a02c831787c9f"
+      },
+      "dim_tool": {
+        "count": 17,
+        "checksum": "fa9567aa644096a2b861040503633526"
+      },
+      "dim_policy": {
+        "count": 10,
+        "checksum": "fdf25eb40d492d488f0ff663e26cbea7"
+      },
+      "dim_date": {
+        "count": 63,
+        "checksum": "d84bc847ac461092cb78e123e48a9265"
+      },
+      "dim_time": {
+        "count": 1440,
+        "checksum": "81fd651c7056430464c22c0139e3fb71"
+      },
+      "fact_session": {
+        "count": 100000,
+        "checksum": "5085b7fd15782fa0fc32bb9348aa7716"
+      },
+      "fact_prompt_turn": {
+        "count": 409085,
+        "checksum": "8e7160026008ab872e7e6d2a93ad64c6"
+      },
+      "fact_tool_call": {
+        "count": 320016,
+        "checksum": "80c24fa773164123e601e40aeb76d69e"
+      },
+      "fact_network_flow": {
+        "count": 42308,
+        "checksum": "764654ffe5aec27cf3f799ad50b1a68b"
+      },
+      "fact_sandbox_decision": {
+        "count": 183477,
+        "checksum": "2e799c6aeb6da48db34a4180883b2cfa"
+      },
+      "fact_siem_alert": {
+        "count": 3754,
+        "checksum": "32a2e197a7d92b430b9e3a1b91c119c9"
+      },
+      "fact_rejected_record": {
+        "count": 11926,
+        "checksum": "991032f31598fc9ea19ba53924849265"
+      },
+      "stream_activity": {
+        "count": 8961,
+        "checksum": "3120a2d8f87953307dad8fe47e14ac5d"
+      },
+      "agent_daily_behaviour": {
+        "count": 805,
+        "checksum": "eaa3a2e2bc657f53c2f06baa61400ef4"
+      },
+      "tenant_risk_metrics": {
+        "count": 265,
+        "checksum": "18df63e2427b81cc0e446e45eb6a51d4"
+      },
+      "policy_violation_metrics": {
+        "count": 360,
+        "checksum": "8b067da53d892d432ea3e990b733a4cc"
+      },
+      "data_quality_metrics": {
+        "count": 600,
+        "checksum": "bc311074b01ea8006fb2a3909e3672d1"
+      },
+      "policy_allowed_tool": {
+        "count": 33,
+        "checksum": "d88ddec17922d8458264ed76ff22c754"
+      },
+      "policy_egress_host": {
+        "count": 19,
+        "checksum": "4f13fa097089956318b18d6fcebe4236"
+      },
+      "policy_denied_port": {
+        "count": 29,
+        "checksum": "744779c954f647bd795494ea7d04f028"
+      }
+    },
+    "analytics": {
+      "analytics_a01_daily_sessions_violations": {
+        "count": 805,
+        "checksum": "bf52dcdc09e71938a6b6db5028f5be04",
+        "approximate": {}
+      },
+      "analytics_a02_duration_by_agent_type_hour": {
+        "count": 20,
+        "checksum": "fd6be60c760114be09fe7473ff283e68",
+        "approximate": {
+          "support/06-11/p50_duration_s": 13.325,
+          "coding/18-23/p50_duration_s": 16.124,
+          "analytics/00-05/p50_duration_s": 15.537,
+          "ops/00-05/p50_duration_s": 22.632,
+          "research/00-05/p50_duration_s": 16.073,
+          "coding/00-05/p50_duration_s": 15.785,
+          "research/06-11/p50_duration_s": 15.785,
+          "research/18-23/p50_duration_s": 15.514,
+          "analytics/18-23/p50_duration_s": 15.44,
+          "support/00-05/p50_duration_s": 13.469,
+          "coding/06-11/p50_duration_s": 15.792,
+          "research/12-17/p50_duration_s": 15.716,
+          "analytics/12-17/p50_duration_s": 15.501,
+          "ops/12-17/p50_duration_s": 22.602,
+          "coding/12-17/p50_duration_s": 15.788,
+          "ops/18-23/p50_duration_s": 22.69,
+          "ops/06-11/p50_duration_s": 22.533,
+          "analytics/06-11/p50_duration_s": 15.28,
+          "support/12-17/p50_duration_s": 13.385,
+          "support/18-23/p50_duration_s": 13.346,
+          "support/06-11/p95_duration_s": 28.943,
+          "coding/18-23/p95_duration_s": 31.437,
+          "analytics/00-05/p95_duration_s": 36.301,
+          "ops/00-05/p95_duration_s": 45.168,
+          "research/00-05/p95_duration_s": 35.099,
+          "coding/00-05/p95_duration_s": 35.382,
+          "research/06-11/p95_duration_s": 32.697,
+          "research/18-23/p95_duration_s": 34.408,
+          "analytics/18-23/p95_duration_s": 32.681,
+          "support/00-05/p95_duration_s": 27.88,
+          "coding/06-11/p95_duration_s": 33.791,
+          "research/12-17/p95_duration_s": 32.905,
+          "analytics/12-17/p95_duration_s": 33.346,
+          "ops/12-17/p95_duration_s": 45.953,
+          "coding/12-17/p95_duration_s": 34.11,
+          "ops/18-23/p95_duration_s": 46.187,
+          "ops/06-11/p95_duration_s": 46.794,
+          "analytics/06-11/p95_duration_s": 33.991,
+          "support/12-17/p95_duration_s": 30.306,
+          "support/18-23/p95_duration_s": 28.658
+        }
+      },
+      "analytics_a03_tokens_cost_turns": {
+        "count": 21,
+        "checksum": "dd929e48cd51c80024b9827a43a03d9b",
+        "approximate": {
+          "ag_004/3.0.1/tn_001/tokens_in_p50": 4009.0,
+          "ag_007/2.2.0/tn_003/tokens_in_p50": 2866.0,
+          "ag_007/2.3.1/tn_003/tokens_in_p50": 2918.0,
+          "ag_012/3.1.0/tn_003/tokens_in_p50": 2818.0,
+          "ag_012/3.2.0/tn_003/tokens_in_p50": 2849.0,
+          "ag_020/1.0.0/tn_002/tokens_in_p50": 2549.0,
+          "ag_030/1.0.0/tn_005/tokens_in_p50": 2874.0,
+          "ag_031/0.3.0/tn_005/tokens_in_p50": 4031.0,
+          "ag_002/2.2.0/tn_001/tokens_in_p50": 2571.0,
+          "ag_004/3.0.2/tn_001/tokens_in_p50": 3991.0,
+          "ag_021/1.2.0/tn_002/tokens_in_p50": 2916.0,
+          "ag_030/1.1.0/tn_005/tokens_in_p50": 2917.0,
+          "ag_002/2.1.0/tn_001/tokens_in_p50": 2596.0,
+          "ag_040/1.0.0/tn_006/tokens_in_p50": 2573.0,
+          "ag_001/1.0.0/tn_001/tokens_in_p50": 2833.0,
+          "ag_003/0.5.0/tn_001/tokens_in_p50": 2945.0,
+          "ag_003/0.6.0/tn_001/tokens_in_p50": 2936.0,
+          "ag_008/1.0.0/tn_003/tokens_in_p50": 2835.0,
+          "ag_011/1.4.0/tn_003/tokens_in_p50": 2562.0,
+          "ag_019/0.9.0/tn_002/tokens_in_p50": 2816.0,
+          "ag_020/1.1.0/tn_002/tokens_in_p50": 2600.0,
+          "ag_004/3.0.1/tn_001/tokens_in_p95": 9523.0,
+          "ag_007/2.2.0/tn_003/tokens_in_p95": 7010.0,
+          "ag_007/2.3.1/tn_003/tokens_in_p95": 7075.0,
+          "ag_012/3.1.0/tn_003/tokens_in_p95": 7080.0,
+          "ag_012/3.2.0/tn_003/tokens_in_p95": 7090.0,
+          "ag_020/1.0.0/tn_002/tokens_in_p95": 6067.0,
+          "ag_030/1.0.0/tn_005/tokens_in_p95": 7010.0,
+          "ag_031/0.3.0/tn_005/tokens_in_p95": 9451.0,
+          "ag_002/2.2.0/tn_001/tokens_in_p95": 6069.0,
+          "ag_004/3.0.2/tn_001/tokens_in_p95": 9488.0,
+          "ag_021/1.2.0/tn_002/tokens_in_p95": 7039.0,
+          "ag_030/1.1.0/tn_005/tokens_in_p95": 7013.0,
+          "ag_002/2.1.0/tn_001/tokens_in_p95": 6025.0,
+          "ag_040/1.0.0/tn_006/tokens_in_p95": 6070.0,
+          "ag_001/1.0.0/tn_001/tokens_in_p95": 6958.0,
+          "ag_003/0.5.0/tn_001/tokens_in_p95": 7045.0,
+          "ag_003/0.6.0/tn_001/tokens_in_p95": 6981.0,
+          "ag_008/1.0.0/tn_003/tokens_in_p95": 7030.0,
+          "ag_011/1.4.0/tn_003/tokens_in_p95": 6043.0,
+          "ag_019/0.9.0/tn_002/tokens_in_p95": 6970.0,
+          "ag_020/1.1.0/tn_002/tokens_in_p95": 6100.0,
+          "ag_004/3.0.1/tn_001/tokens_out_p50": 242.0,
+          "ag_007/2.2.0/tn_003/tokens_out_p50": 242.0,
+          "ag_007/2.3.1/tn_003/tokens_out_p50": 241.0,
+          "ag_012/3.1.0/tn_003/tokens_out_p50": 238.0,
+          "ag_012/3.2.0/tn_003/tokens_out_p50": 241.0,
+          "ag_020/1.0.0/tn_002/tokens_out_p50": 233.0,
+          "ag_030/1.0.0/tn_005/tokens_out_p50": 237.0,
+          "ag_031/0.3.0/tn_005/tokens_out_p50": 238.0,
+          "ag_002/2.2.0/tn_001/tokens_out_p50": 242.0,
+          "ag_004/3.0.2/tn_001/tokens_out_p50": 240.0,
+          "ag_021/1.2.0/tn_002/tokens_out_p50": 239.0,
+          "ag_030/1.1.0/tn_005/tokens_out_p50": 239.0,
+          "ag_002/2.1.0/tn_001/tokens_out_p50": 240.0,
+          "ag_040/1.0.0/tn_006/tokens_out_p50": 238.0,
+          "ag_001/1.0.0/tn_001/tokens_out_p50": 243.0,
+          "ag_003/0.5.0/tn_001/tokens_out_p50": 238.0,
+          "ag_003/0.6.0/tn_001/tokens_out_p50": 234.0,
+          "ag_008/1.0.0/tn_003/tokens_out_p50": 238.0,
+          "ag_011/1.4.0/tn_003/tokens_out_p50": 238.0,
+          "ag_019/0.9.0/tn_002/tokens_out_p50": 239.0,
+          "ag_020/1.1.0/tn_002/tokens_out_p50": 241.0,
+          "ag_004/3.0.1/tn_001/tokens_out_p95": 430.0,
+          "ag_007/2.2.0/tn_003/tokens_out_p95": 431.0,
+          "ag_007/2.3.1/tn_003/tokens_out_p95": 430.0,
+          "ag_012/3.1.0/tn_003/tokens_out_p95": 430.0,
+          "ag_012/3.2.0/tn_003/tokens_out_p95": 431.0,
+          "ag_020/1.0.0/tn_002/tokens_out_p95": 428.0,
+          "ag_030/1.0.0/tn_005/tokens_out_p95": 429.0,
+          "ag_031/0.3.0/tn_005/tokens_out_p95": 430.0,
+          "ag_002/2.2.0/tn_001/tokens_out_p95": 430.0,
+          "ag_004/3.0.2/tn_001/tokens_out_p95": 430.0,
+          "ag_021/1.2.0/tn_002/tokens_out_p95": 429.0,
+          "ag_030/1.1.0/tn_005/tokens_out_p95": 430.0,
+          "ag_002/2.1.0/tn_001/tokens_out_p95": 428.0,
+          "ag_040/1.0.0/tn_006/tokens_out_p95": 431.0,
+          "ag_001/1.0.0/tn_001/tokens_out_p95": 430.0,
+          "ag_003/0.5.0/tn_001/tokens_out_p95": 429.0,
+          "ag_003/0.6.0/tn_001/tokens_out_p95": 429.0,
+          "ag_008/1.0.0/tn_003/tokens_out_p95": 430.0,
+          "ag_011/1.4.0/tn_003/tokens_out_p95": 430.0,
+          "ag_019/0.9.0/tn_002/tokens_out_p95": 428.0,
+          "ag_020/1.1.0/tn_002/tokens_out_p95": 430.0
+        }
+      },
+      "analytics_a04_escalation_chain": {
+        "count": 20519,
+        "checksum": "bb5da27927bf6b5b2fc0d21936972ba1",
+        "approximate": {}
+      },
+      "analytics_a05_quality_by_event_type": {
+        "count": 7,
+        "checksum": "aaa2cc55d7c8776ad0fdcb431e0158f5",
+        "approximate": {}
+      },
+      "analytics_a06_top_agents_p95": {
+        "count": 5,
+        "checksum": "a5f68e2673281e90c10b31eb9e7fcece",
+        "approximate": {
+          "ag_031/p50_duration_s": 22.829,
+          "ag_004/p50_duration_s": 22.579,
+          "ag_012/p50_duration_s": 15.59,
+          "ag_021/p50_duration_s": 15.908,
+          "ag_019/p50_duration_s": 15.392,
+          "ag_031/p95_duration_s": 48.115,
+          "ag_004/p95_duration_s": 46.065,
+          "ag_012/p95_duration_s": 34.908,
+          "ag_021/p95_duration_s": 34.518,
+          "ag_019/p95_duration_s": 34.326
+        }
+      },
+      "analytics_a07_tool_category_rates": {
+        "count": 7,
+        "checksum": "dd1f4fd61981cca7ce2d61733fe06802",
+        "approximate": {}
+      },
+      "analytics_a08_week_over_week_violations": {
+        "count": 142,
+        "checksum": "e2e2959d3c1cad44a3010d37113775fa",
+        "approximate": {}
+      },
+      "analytics_a09_attempts_before_terminal": {
+        "count": 20,
+        "checksum": "d7d318e53f00600012f9e8402fb4d92b",
+        "approximate": {}
+      },
+      "analytics_a10_detection_by_tenant_agent_type": {
+        "count": 14,
+        "checksum": "f55513a9df99a1529b9b93591b107113",
+        "approximate": {}
+      },
+      "analytics_metrics": {
+        "count": 31,
+        "checksum": "1d843f90ed66ac8e1cb08fd409f74ada",
+        "approximate": {
+          "2/p50_duration_s": 17.646,
+          "2/p95_duration_s": 39.538,
+          "7/time_to_first_violation_p50_s": 4.805999994277954,
+          "7/time_to_first_violation_p95_s": 8.055000066757202
+        }
+      }
+    },
+    "dashboard": {
+      "dash_session": {
+        "count": 100000
+      },
+      "dash_violation": {
+        "count": 20519
+      },
+      "dash_quality_daily": {
+        "count": 610
+      },
+      "dash_reject": {
+        "count": 3796
+      },
+      "dash_stream": {
+        "count": 240
+      }
+    }
+  }
+}

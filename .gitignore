@@ -31,4 +31,6 @@ tmp
 tests
 !M2/tests/
 !M2/tests/*.py
+!M3/tests/
+!M3/tests/*.py
 codex.md

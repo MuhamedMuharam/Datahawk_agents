@@ -1,0 +1,5 @@
+# Everything the pipeline and Airflow write is generated; keep only the empty folders.
+/output/*
+!/output/.gitkeep
+/airflow/logs/*
+!/airflow/logs/.gitkeep

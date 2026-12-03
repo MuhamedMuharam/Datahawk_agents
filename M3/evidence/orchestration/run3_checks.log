@@ -1,0 +1,56 @@
+[2026-12-03T01:24:38.762+0000] {local_task_job_runner.py:123} INFO - ::group::Pre task execution logs
+[2026-12-03T01:24:38.780+0000] {taskinstance.py:2613} INFO - Dependencies all met for dep_context=non-requeueable deps ti=<TaskInstance: kestrel_pipeline.checks run_4_rerun [queued]>
+[2026-12-03T01:24:38.787+0000] {taskinstance.py:2613} INFO - Dependencies all met for dep_context=requeueable deps ti=<TaskInstance: kestrel_pipeline.checks run_4_rerun [queued]>
+[2026-12-03T01:24:38.788+0000] {taskinstance.py:2866} INFO - Starting attempt 1 of 3
+[2026-12-03T01:24:38.800+0000] {taskinstance.py:2889} INFO - Executing <Task(ExternalPythonOperator): checks> on 2026-12-03 01:15:52.119127+00:00
+[2026-12-03T01:24:38.807+0000] {logging_mixin.py:190} WARNING - /home/airflow/.local/lib/python3.12/site-packages/airflow/task/task_runner/standard_task_runner.py:70 DeprecationWarning: This process (pid=2715) is multi-threaded, use of fork() may lead to deadlocks in the child.
+[2026-12-03T01:24:38.808+0000] {standard_task_runner.py:72} INFO - Started process 2716 to run task
+[2026-12-03T01:24:38.807+0000] {standard_task_runner.py:104} INFO - Running: ['airflow', 'tasks', 'run', 'kestrel_pipeline', 'checks', 'run_4_rerun', '--job-id', '24', '--raw', '--subdir', 'DAGS_FOLDER/kestrel_pipeline.py', '--cfg-path', '/tmp/tmp8ix7sdi1']
+[2026-12-03T01:24:38.809+0000] {standard_task_runner.py:105} INFO - Job 24: Subtask checks
+[2026-12-03T01:24:38.857+0000] {task_command.py:467} INFO - Running <TaskInstance: kestrel_pipeline.checks run_4_rerun [running]> on host 4c46fefc5927
+[2026-12-03T01:24:38.940+0000] {taskinstance.py:3132} INFO - Exporting env vars: AIRFLOW_CTX_DAG_OWNER='datahawk' AIRFLOW_CTX_DAG_ID='kestrel_pipeline' AIRFLOW_CTX_TASK_ID='checks' AIRFLOW_CTX_EXECUTION_DATE='2026-12-03T01:15:52.119127+00:00' AIRFLOW_CTX_TRY_NUMBER='1' AIRFLOW_CTX_DAG_RUN_ID='run_4_rerun'
+[2026-12-03T01:24:38.941+0000] {taskinstance.py:731} INFO - ::endgroup::
+[2026-12-03T01:24:39.067+0000] {baseoperator.py:416} WARNING - ExternalPythonOperator.execute cannot be called outside TaskInstance!
+[2026-12-03T01:24:39.085+0000] {python.py:513} INFO - Use 'pickle' as serializer.
+[2026-12-03T01:24:39.097+0000] {process_utils.py:186} INFO - Executing cmd: /opt/kestrel/venv/bin/python /tmp/venv-callkbryqiuh/script.py /tmp/venv-callkbryqiuh/script.in /tmp/venv-callkbryqiuh/script.out /tmp/venv-callkbryqiuh/string_args.txt /tmp/venv-callkbryqiuh/termination.log
+[2026-12-03T01:24:39.098+0000] {process_utils.py:190} INFO - Output:
+[2026-12-03T01:24:40.893+0000] {process_utils.py:194} INFO - checks 1/3: M2 run-twice test (throwaway schema, rolled back)
+[2026-12-03T01:25:07.446+0000] {process_utils.py:194} INFO - Door: 968 records rejected
+[2026-12-03T01:25:38.938+0000] {process_utils.py:194} INFO - Tables: 0 rows quarantined
+[2026-12-03T01:26:05.591+0000] {process_utils.py:194} INFO - Parquet: 61 files, one per day, in parquet/activity/
+[2026-12-03T01:26:06.104+0000] {process_utils.py:194} INFO -                         received  accepted  rejected    ok  rejected %
+[2026-12-03T01:26:06.105+0000] {process_utils.py:194} INFO - tenants.csv                    6         6         0  True       0.000
+[2026-12-03T01:26:06.105+0000] {process_utils.py:194} INFO - model_pricing.csv              5         5         0  True       0.000
+[2026-12-03T01:26:06.106+0000] {process_utils.py:194} INFO - sandbox_policies.json         10        10         0  True       0.000
+[2026-12-03T01:26:06.106+0000] {process_utils.py:194} INFO - agents.csv                    22        21         1  True       4.545
+[2026-12-03T01:26:06.107+0000] {process_utils.py:194} INFO - tools.csv                     18        17         1  True       5.556
+[2026-12-03T01:26:06.107+0000] {process_utils.py:194} INFO - agent_activity.parquet    937752    927053     10699  True       1.141
+[2026-12-03T01:26:06.108+0000] {process_utils.py:194} INFO - network_flows.csv          42392     42308        84  True       0.198
+[2026-12-03T01:26:06.108+0000] {process_utils.py:194} INFO - sandbox_audit.log         184005    183477       528  True       0.287
+[2026-12-03T01:26:06.109+0000] {process_utils.py:194} INFO - siem_alerts.json            3754      3754         0  True       0.000
+[2026-12-03T01:26:06.110+0000] {process_utils.py:194} INFO - Contracts passed: 1,156,592 canonical rows; 11,313 rejected.
+[2026-12-03T01:30:58.964+0000] {process_utils.py:194} INFO - 1. run twice: all 22 tables have the same row count and checksum
+[2026-12-03T01:31:01.183+0000] {process_utils.py:194} INFO - 2. the warehouse agrees with the silver tables and the canonical activity
+[2026-12-03T01:31:09.061+0000] {process_utils.py:194} INFO - 3. a broken row halts the load and every table stays as it was
+[2026-12-03T01:31:09.062+0000] {process_utils.py:194} INFO - PASS
+[2026-12-03T01:31:09.603+0000] {process_utils.py:194} INFO - checks 2/3: this run against the previous checked run
+[2026-12-03T01:31:19.484+0000] {process_utils.py:194} INFO -    identical to run run_3_fail_once: 0 of 38 tables changed
+[2026-12-03T01:31:19.486+0000] {process_utils.py:194} INFO - checks 3/3: reconciliation, per raw file
+[2026-12-03T01:31:19.489+0000] {process_utils.py:194} INFO -    agent_activity.parquet         937,752 in the file,   937,752 received (10,699 rejected) OK
+[2026-12-03T01:31:19.490+0000] {process_utils.py:194} INFO -    agents.csv                          22 in the file,        22 received (1 rejected) OK
+[2026-12-03T01:31:19.491+0000] {process_utils.py:194} INFO -    model_pricing.csv                    5 in the file,         5 received (0 rejected) OK
+[2026-12-03T01:31:19.491+0000] {process_utils.py:194} INFO -    network_flows.csv               42,392 in the file,    42,392 received (84 rejected) OK
+[2026-12-03T01:31:19.492+0000] {process_utils.py:194} INFO -    sandbox_audit.log              184,005 in the file,   184,005 received (528 rejected) OK
+[2026-12-03T01:31:19.493+0000] {process_utils.py:194} INFO -    sandbox_policies.json               10 in the file,        10 received (0 rejected) OK
+[2026-12-03T01:31:19.494+0000] {process_utils.py:194} INFO -    siem_alerts.json                 3,754 in the file,     3,754 received (0 rejected) OK
+[2026-12-03T01:31:19.495+0000] {process_utils.py:194} INFO -    tenants.csv                          6 in the file,         6 received (0 rejected) OK
+[2026-12-03T01:31:19.496+0000] {process_utils.py:194} INFO -    tools.csv                           18 in the file,        18 received (1 rejected) OK
+[2026-12-03T01:31:19.497+0000] {process_utils.py:194} INFO -    stream_events.json               9,574 in the file,     9,574 received (613 rejected) OK
+[2026-12-03T01:31:19.503+0000] {process_utils.py:194} INFO - checks: report written to run_4_rerun.json
+[2026-12-03T01:31:19.503+0000] {process_utils.py:194} INFO - checks: PASS
+[2026-12-03T01:31:20.084+0000] {python.py:240} INFO - Done. Returned value was: None
+[2026-12-03T01:31:20.105+0000] {taskinstance.py:340} INFO - ::group::Post task execution logs
+[2026-12-03T01:31:20.107+0000] {taskinstance.py:352} INFO - Marking task as SUCCESS. dag_id=kestrel_pipeline, task_id=checks, run_id=run_4_rerun, execution_date=20261203T011552, start_date=20261203T012438, end_date=20261203T013120
+[2026-12-03T01:31:20.137+0000] {local_task_job_runner.py:266} INFO - Task exited with return code 0
+[2026-12-03T01:31:20.169+0000] {taskinstance.py:3895} INFO - 0 downstream tasks scheduled from follow-on schedule check
+[2026-12-03T01:31:20.171+0000] {local_task_job_runner.py:245} INFO - ::endgroup::
