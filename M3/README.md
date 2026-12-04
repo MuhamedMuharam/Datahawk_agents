@@ -118,7 +118,7 @@ Everything the brief asks to show is in [evidence/](evidence/).
 |---|---|---|
 | 1 · clean | Graph view of a successful run, `stream_analytics` expanded | [graph_view.png](evidence/orchestration/graph_view.png), [run1_clean.json](evidence/orchestration/run1_clean.json) |
 | 2 · fail once | Fail-and-retry: task logs, row counts and checksums equal to run 1's | [attempt 1](evidence/orchestration/run2_warehouse_load_attempt1.log), [attempt 2](evidence/orchestration/run2_warehouse_load_attempt2.log), [run2_fail_once.json](evidence/orchestration/run2_fail_once.json) |
-| 3 · rerun | Running the DAG twice changes nothing: 0 of 38 tables changed | [run3_rerun.json](evidence/orchestration/run3_rerun.json), [run3_checks.log](evidence/orchestration/run3_checks.log) |
+| 3 · rerun | Running the DAG twice changes nothing: 0 of 38 tables changed | [graph_view_run3.png](evidence/orchestration/graph_view_run3.png), [run3_rerun.json](evidence/orchestration/run3_rerun.json), [run3_checks.log](evidence/orchestration/run3_checks.log) |
 
 **Task 2** ([evidence/dashboard/](evidence/dashboard/README.md), read together in
 [notebooks/02_dashboard.ipynb](notebooks/02_dashboard.ipynb)): the dashboard after run 3.

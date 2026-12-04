@@ -1,7 +1,7 @@
 {
-  "run_id": "run_4_rerun",
+  "run_id": "run_3_rerun",
   "run_twice": "passed",
-  "compared": "identical to run run_3_fail_once: 0 of 38 tables changed",
+  "compared": "identical to run run_2_fail_once: 0 of 38 tables changed",
   "reconciliation": [
     {
       "file": "agent_activity.parquet",

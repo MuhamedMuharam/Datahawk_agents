@@ -1,5 +1,5 @@
 {
-  "run_id": "run_3_fail_once",
+  "run_id": "run_2_fail_once",
   "run_twice": "passed",
   "compared": "first checked run: this snapshot is the baseline",
   "reconciliation": [
@@ -359,7 +359,7 @@
         "checksum": "1d843f90ed66ac8e1cb08fd409f74ada",
         "approximate": {
           "2/p50_duration_s": 17.646,
-          "2/p95_duration_s": 39.538,
+          "2/p95_duration_s": 39.544,
           "7/time_to_first_violation_p50_s": 4.805999994277954,
           "7/time_to_first_violation_p95_s": 8.055000066757202
         }

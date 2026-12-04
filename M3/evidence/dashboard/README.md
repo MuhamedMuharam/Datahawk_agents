@@ -1,6 +1,6 @@
 # Task 2 evidence
 
-The dashboard after run 3 of the DAG ("data as of" 03 Dec 2026 01:24 UTC, run `run_4_rerun`), with
+The dashboard after run 3 of the DAG ("data as of" 04 Dec 2026 00:47 UTC, run `run_3_rerun`), with
 every filter open unless stated:
 
 | File | What it shows |
@@ -16,5 +16,5 @@ every filter open unless stated:
 The pages were captured with a headless Chrome at twice the screen resolution, from the same
 dashboard code over a copy of the warehouse: the same 22 tables (checksums equal, notebook 01), the
 stream loaded by M2's own curator (8,961 curated + 613 rejected, as on the stack) and the stack's run
-records. The overview's numbers were checked equal, page text against page text, to the dashboard on
-the Docker stack.
+records. The overview's and the stream page's numbers were checked equal, page text against page
+text, to the dashboard on the Docker stack.

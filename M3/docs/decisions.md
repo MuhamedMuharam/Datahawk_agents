@@ -46,7 +46,7 @@ Requirements come from the brief (`Kestrel M3.pdf`) and Labs 8 to 10. The plan i
 | O11 | Run metadata in its own schema `ops`: `ops.pipeline_run` (data as of, status, snapshot, report) and `ops.stream_replay` (what each replay sent and the consumer decided). Left out of the checksum | One row per run by design: they record runs; they are not warehouse data | `pipeline/sql/ops.sql` |
 | O12 | `dashboard_prep` creates and refreshes materialized views `dash_session`, `dash_violation`, `dash_quality_daily`, `dash_reject`, `dash_stream`, then writes `data_as_of = clock_timestamp()` | The brief: refresh the aggregates the dashboard reads and record the run's finish time. M2's detection rules are written in PostgreSQL in `dash_session`; they flag the same 1,679 sessions as Spark, and the drift rate is M2's 0.0876 | `pipeline/sql/dashboard.sql`, `pipeline/dashboard_prep.py` |
 | O13 | Every task: `retries=2`, `retry_delay=30 s` | The brief asks for both; two retries cover a transient failure (Kafka or Spark still starting) without hiding a real one for long | `default_args` |
-| O14 | The evidence is three runs, numbered as the brief reads them: 1 · clean, 2 · fail once, 3 · rerun | One run per thing the brief asks to prove. Inside the logs and reports they keep their Airflow run ids (`run_1_clean`, `run_3_fail_once`, `run_4_rerun`); `evidence/orchestration/README.md` maps them | `evidence/orchestration/` |
+| O14 | The evidence is three runs, numbered as the brief reads them: 1 · clean, 2 · fail once, 3 · rerun | One run per thing the brief asks to prove, with the same numbers in Airflow (`run_1_clean`, `run_2_fail_once`, `run_3_rerun`), in the logs and in the reports | `evidence/orchestration/` |
 
 ## Task 2 · Security dashboard
 
