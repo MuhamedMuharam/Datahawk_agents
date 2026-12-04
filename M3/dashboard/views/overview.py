@@ -42,9 +42,12 @@ def outcome(df):
     fig = px.bar(long, x='count', y='tenant', color='outcome', orientation='h', color_discrete_map=OUTCOMES,
                  category_orders={'tenant': df.sort_values('sessions').tenant.tolist()[::-1],
                                   'outcome': list(OUTCOMES)},
-                 title=f"{df.iloc[0].tenant} runs {df.iloc[0].sessions / df.sessions.sum():.0%} of the sessions; "
-                       f"{worst.tenant} errs most often ({worst.error_share:.1%} of its ended sessions)")
-    fig.update_layout(xaxis_title='sessions', yaxis_title=None, legend_orientation='h', legend_y=-0.15)
+                 title=(f"{df.iloc[0].tenant} runs {df.iloc[0].sessions / df.sessions.sum():.0%} of the sessions; "
+                        f"{worst.tenant} errs most often ({worst.error_share:.1%} of its ended sessions)"
+                        if len(df) > 1 else
+                        f"{worst.tenant}: {worst.sessions:,} sessions; {worst.error_share:.1%} of the ended ones errored"))
+    fig.update_layout(xaxis_title='sessions', yaxis_title=None, legend_orientation='h', legend_y=-0.15,
+                      height=200 + 50 * len(df))
     return zero_based(fig)
 
 
@@ -59,9 +62,10 @@ for column, (measure, label, fmt, finding) in zip(st.columns(3), MEASURES):
         df = df.sort_values(measure)
         top = df.iloc[-1]
         fig = px.bar(df, x=measure, y='tenant', orientation='h', text_auto='.3s',
-                     title=f'{top.tenant.split(" (")[0]} {finding}<br><sup>{fmt.format(top[measure])}</sup>')
+                     title=(f'{top.tenant.split(" (")[0]} {finding}' if len(df) > 1 else
+                            f'{label}: {top.tenant.split(" (")[0]}') + f'<br><sup>{fmt.format(top[measure])}</sup>')
         fig.update_traces(marker_color=highlight(df.tenant, [top.tenant]))
-        fig.update_layout(xaxis_title=label, yaxis_title=None)
+        fig.update_layout(xaxis_title=label, yaxis_title=None, height=180 + 45 * len(df))
         return zero_based(fig)
 
     with column:

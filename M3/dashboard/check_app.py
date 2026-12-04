@@ -31,7 +31,7 @@ def sql(statement, **params):
 replays = sql('SELECT count(*) FROM ops.stream_replay WHERE consume_finished IS NOT NULL')
 streamed = sql('SELECT count(*) FROM dash_stream')
 PAGES = {'views/overview.py': 4, 'views/behaviour.py': 2, 'views/security.py': 3, 'views/quality.py': 3,
-         'views/stream.py': (replays > 0) + (streamed > 0), 'views/timeline.py': 1}
+         'views/stream.py': (replays > 0) + 2 * (streamed > 0), 'views/timeline.py': 1}
 FILTERS = ['Date range (UTC)', 'Tenant', 'Agent', 'Release version', 'Tool', 'Event type', 'Verdict']
 passed, failed = [], []
 
@@ -41,15 +41,24 @@ def check(name, ok, hint=''):
 
 
 def run(page=None, setup=None):
+    """Open a page, then set the filters, as a user would."""
     at = AppTest.from_file('app.py', default_timeout=120)
     at.run()
-    if setup:
-        setup(at)
-        at.run()
     if page:
         at.switch_page(page)
         at.run()
+    if setup:
+        setup(at)
+        at.run()
     return at
+
+
+def pick(at, label, values):
+    """Set a filter, if this page uses it (the others are greyed out)."""
+    widget = next(w for w in at.sidebar.multiselect if w.label == label)
+    if not widget.disabled:
+        widget.set_value(values)
+        at.run()
 
 
 def charts(at):
@@ -80,18 +89,56 @@ sessions = {m.label: m.value for m in at.metric}.get('Sessions')
 want = sql('SELECT count(*) FROM dash_session WHERE tenant_id = :t', t=tenant)
 check(f'tenant filter ({tenant})', sessions == f'{want:,}', f'expected {want:,} sessions, got {sessions}')
 
-# the empty state: a tenant with an agent of another tenant, on one day, and the event type 'reference'
-# (only on records whose timestamp did not parse) matches nothing
-agent = sql('SELECT agent_id FROM dash_session WHERE agent_id NOT IN '
-            '(SELECT agent_id FROM dash_session WHERE tenant_id = :t) LIMIT 1', t=tenant)
+# the stream page: a DAG run to pick, when a replay was recorded
+if replays:
+    at = run('views/stream.py')
+    box = [s for s in at.selectbox if s.label == 'DAG run']
+    check('stream page: pick a DAG run', len(box) == 1 and len(box[0].options) == replays,
+          f'{len(box)} picker(s); {replays} replays recorded')
+
+# the filters cascade: with one tenant, only its agents; releases only once an agent is picked
+at = run()
+release = next(w for w in at.sidebar.multiselect if w.label == 'Release version')
+check('release version waits for an agent', release.disabled, 'enabled with no agent picked')
+pick(at, 'Tenant', [tenant])
+offered = set(next(w for w in at.sidebar.multiselect if w.label == 'Agent').options)
+want = {f'{n} ({a})' if n else a for a, n in db.connect().execute(text(
+    'SELECT DISTINCT s.agent_id, (SELECT agent_name FROM dim_agent d WHERE d.agent_id = s.agent_id '
+    'ORDER BY valid_from DESC LIMIT 1) FROM dash_session s WHERE tenant_id = :t'), {'t': tenant})}
+check(f'agents offered for {tenant}', offered == want, f'offered {sorted(offered)}, expected {sorted(want)}')
+
+# filters a page does not use are greyed out
+at = run('views/quality.py')
+state = {w.label: w.disabled for w in at.sidebar.multiselect}
+check('quality page greys out tool and verdict', state['Tool'] and state['Verdict'] and not state['Event type'],
+      f'disabled: {state}')
+at = run('views/overview.py')
+state = {w.label: w.disabled for w in at.sidebar.multiselect}
+check('overview greys out event type and verdict', state['Event type'] and state['Verdict'] and not state['Tenant'],
+      f'disabled: {state}')
+
+# the clear button: every filter back to all
+at = run()
+pick(at, 'Tenant', [tenant])
+at.sidebar.button[0].click()
+at.run()
+check('clear all filters', all(not w.value for w in at.sidebar.multiselect),
+      f'still set: {[(w.label, w.value) for w in at.sidebar.multiselect if w.value]}')
+
+# the empty state: a tenant, one of its agents and a release of that agent, on a day before that
+# release existed, with the event type 'unknown' (stream records that could not be read: no date)
+first = sql('SELECT min(start_date) FROM dash_session')
+row = db.connect().execute(text(
+    'SELECT tenant_id, agent_id, release_version FROM dash_session GROUP BY 1, 2, 3 '
+    'HAVING min(start_date) > :first ORDER BY min(start_date) DESC LIMIT 1'), {'first': first}).first()
 
 
 def nothing(at):
-    next(w for w in at.sidebar.multiselect if w.label == 'Tenant').set_value([tenant])
-    next(w for w in at.sidebar.multiselect if w.label == 'Agent').set_value([agent])
-    next(w for w in at.sidebar.multiselect if w.label == 'Event type').set_value(['reference'])
-    next(w for w in at.sidebar.date_input if w.label == 'Date range (UTC)').set_value(
-        (sql('SELECT min(start_date) FROM dash_session'),) * 2)
+    pick(at, 'Tenant', [row.tenant_id])
+    pick(at, 'Agent', [row.agent_id])
+    pick(at, 'Release version', [f'{row.agent_id}|{row.release_version}'])
+    pick(at, 'Event type', ['unknown'])
+    next(w for w in at.sidebar.date_input if w.label == 'Date range (UTC)').set_value((first, first))
 
 
 for page in PAGES:

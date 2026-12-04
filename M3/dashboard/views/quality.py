@@ -45,7 +45,7 @@ def by_file(df):
     df = df.sort_values('late_share')
     top = df.iloc[-1]
     fig = px.bar(df, x='late_share', y='source_file', orientation='h', text_auto='.1%', hover_data=['accepted', 'late'],
-                 title=f'{top.source_file} has the most late events: {top.late_share:.1%}<br><sup>'
+                 title=f'{top.source_file} {"has the most late events" if len(df) > 1 else "late events"}: {top.late_share:.1%}<br><sup>'
                        f'{df.late.sum():,} of {df.accepted.sum():,} accepted records arrived late '
                        f'({df.late.sum() / df.accepted.sum():.2%})</sup>')
     fig.update_traces(marker_color=highlight(df.source_file, [top.source_file]))

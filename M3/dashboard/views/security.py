@@ -46,7 +46,7 @@ def by_task(df):
     top = df.iloc[-1]
     fig = px.bar(df, x='drift_share', y='task_category', orientation='h', text_auto='.1%',
                  hover_data=['sessions'],
-                 title=f'{top.task_category} drifts most: {top.drift_share:.1%} of its sessions<br><sup>'
+                 title=f'{top.task_category} {"drifts most" if len(df) > 1 else "drifts"}: {top.drift_share:.1%} of its sessions<br><sup>'
                        f'{overall:.1%} of all sessions ran a tool outside their task\'s expected categories</sup>')
     fig.update_traces(marker_color=highlight(df.task_category, [top.task_category]))
     fig.update_layout(xaxis_title='sessions that drifted', yaxis_title=None, xaxis_tickformat='.0%')
@@ -57,7 +57,7 @@ def by_category(df):
     df = df.sort_values('sessions')
     top = df.iloc[-1]
     fig = px.bar(df, x='sessions', y='category', orientation='h', text_auto=',',
-                 title=f'The unexpected tool is most often a {top.category} tool<br><sup>'
+                 title=f'The unexpected tool is {"most often " if len(df) > 1 else ""}a {top.category} tool<br><sup>'
                        f'{top.sessions:,} drifted sessions ran one</sup>')
     fig.update_traces(marker_color=highlight(df.category, [top.category]))
     fig.update_layout(xaxis_title='drifted sessions', yaxis_title=None)

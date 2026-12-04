@@ -54,7 +54,7 @@ class Filters:
     end: date
     tenants: tuple = ()
     agents: tuple = ()
-    releases: tuple = ()
+    releases: tuple = ()          # 'agent_id|release_version'
     tools: tuple = ()
     event_types: tuple = ()
     verdicts: tuple = ()
@@ -80,11 +80,13 @@ def where(f: Filters, *, date_column=None, tenant='tenant_id', agent='agent_id',
                      else f'{date_column} BETWEEN :start AND :end')
         params.update(start=f.start, end=f.end)
     for name, column, values in (('tenants', tenant, f.tenants), ('agents', agent, f.agents),
-                                 ('releases', release, f.releases), ('event_types', event_type, f.event_types),
-                                 ('verdicts', verdict, f.verdicts)):
+                                 ('event_types', event_type, f.event_types), ('verdicts', verdict, f.verdicts)):
         if column and values:
             parts.append(f'{column} = ANY(:{name})')
             params[name] = list(values)
+    if agent and release and f.releases:            # picked as 'agent_id|version': a version is per agent
+        parts.append(f"({agent} || '|' || {release}) = ANY(:releases)")
+        params['releases'] = list(f.releases)
     if f.tools and (tools_array or tool_session):
         if tools_array:
             parts.append(f'{tools_array} && CAST(:tools AS text[])')

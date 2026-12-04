@@ -1,5 +1,5 @@
-"""A monitor of the last stream replay: what happened to its messages, and the stream's events
-accepted and rejected."""
+"""A monitor of the stream replays: what happened to the messages of one DAG run's replay (the
+last one unless another run is picked), and the stream's events accepted and rejected."""
 import json
 
 import pandas as pd
@@ -8,12 +8,20 @@ import streamlit as st
 
 from common import ACCENT, BAD, GREY, chart, filters, header, query, where, zero_based
 
-header('Stream replay', 'the last replay: none (it is one run) · events: date, tenant, agent, release version, '
+header('Stream replay', 'the replay: the DAG run picked below · events: date, tenant, agent, release version, '
        'event type')
 
-# ---- 10 · the last replay ----
-last = query("""SELECT * FROM ops.stream_replay WHERE consume_finished IS NOT NULL
-                ORDER BY replay_started DESC NULLS LAST LIMIT 1""")
+# ---- 10 · one DAG run's replay: the last one, or the run picked ----
+replays = query("""SELECT * FROM ops.stream_replay WHERE consume_finished IS NOT NULL
+                   ORDER BY replay_started DESC NULLS LAST""")
+if not replays.empty:
+    when = dict(zip(replays.run_id, replays.replay_started))
+    picked = st.selectbox('DAG run', replays.run_id.tolist(), key='replay_run',
+                          format_func=lambda r: f'{r} · replayed {when[r]:%d %b %Y %H:%M} UTC',
+                          help='Every DAG run replays stream_events.json once; the newest is shown first')
+    last = replays[replays.run_id == picked]
+else:
+    last = replays
 if last.empty:
     st.info('No stream replay recorded yet: trigger the DAG kestrel_pipeline in Airflow.',
             icon=':material/filter_alt_off:')
@@ -22,7 +30,8 @@ else:
     decided = json.loads(run.decided) if isinstance(run.decided, str) else (run.decided or {})
     accepted = decided.get('accepted', 0)
     rejected = sum(v for k, v in decided.items() if k != 'accepted')
-    st.subheader(f'Last replay: DAG run `{run.run_id}`')
+    newest = run.run_id == replays.run_id.iloc[0]
+    st.subheader(f"{'Last replay' if newest else 'Replay'}: DAG run `{run.run_id}`")
     seconds = (run.replay_finished - run.replay_started).total_seconds()
     st.caption(f'Replayed {run.replay_started:%d %b %Y %H:%M:%S} UTC in {seconds:,.0f} s; consumer finished '
                f'{run.consume_finished:%H:%M:%S} UTC.')
@@ -46,7 +55,7 @@ else:
                      title=('Every message of this replay was already in the warehouse: nothing new'
                             if new == 0 else
                             f'{accepted:,} of {run.messages_read:,.0f} messages accepted, {rejected:,} rejected'))
-        fig.update_layout(xaxis_title='messages of the last replay', yaxis_title=None, legend_orientation='h',
+        fig.update_layout(xaxis_title='messages of this replay', yaxis_title=None, legend_orientation='h',
                           legend_y=-0.2, height=180 + 45 * len(df))
         return zero_based(fig)
 
@@ -79,6 +88,21 @@ st.subheader('All stream events in the warehouse')
 chart(events, by_type, 'stream_events')
 reasons = query(f"""SELECT outcome AS reason, sum(events)::bigint AS events FROM dash_stream {clause}
                     {'AND' if clause else 'WHERE'} outcome <> 'accepted' GROUP BY 1 ORDER BY 2 DESC""", **params)
-if not reasons.empty:
-    st.caption('Rejects by reason: ' + ' · '.join(f'{r.reason} {r.events:,}' for r in reasons.itertuples())
-               + '. Rejects whose time could not be read have no date and are always counted.')
+
+
+# ---- 12 · the stream's rejects, by reason ----
+def by_reason(df):
+    df = df.sort_values('events')
+    top = df.iloc[-1]
+    fig = px.bar(df, x='events', y='reason', orientation='h', text_auto=',',
+                 title=(f'{top.reason} is the most common reason: {top.events / df.events.sum():.0%} of the '
+                        f'stream\'s rejects' if len(df) > 1 else f'Every stream reject is {top.reason}')
+                       + f'<br><sup>{df.events.sum():,} rejected events</sup>')
+    fig.update_traces(marker_color=[BAD if r == top.reason else GREY for r in df.reason])
+    fig.update_layout(xaxis_title='rejected events', yaxis_title=None, height=180 + 40 * len(df))
+    return zero_based(fig)
+
+
+chart(reasons, by_reason, 'stream_reasons')
+st.caption('Rejects whose time could not be read (UNPARSEABLE_RECORD, MALFORMED_TIMESTAMP) have no date '
+           'and are always counted.')
