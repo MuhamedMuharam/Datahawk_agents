@@ -1,0 +1,11 @@
+fact,real,synthetic,tolerance,ok
+sessions per day,1666.6666666666667,1662.0,83.33333333333334,True
+share started 07-18 UTC,0.74989,0.7527075812274369,0.03,True
+hour shape: r with the real hours,1.0,0.9841499722035548,0.1,True
+agent mix: distance from the real (TVD),0.0,0.034814464500601695,0.05,True
+task-category mix: distance from the real (TVD),0.0,0.024062900120336923,0.05,True
+tool calls per session,3.20016,3.0866425992779782,0.320016,True
+error rate (sessions that ended),0.07494487095720352,0.08904933814681107,0.015,True
+session_id shared with the real data,0.0,0.0,0.0,True
+event_id shared with the real data,0.0,0.0,0.0,True
+flow_id shared with the real data,0.0,0.0,0.0,True

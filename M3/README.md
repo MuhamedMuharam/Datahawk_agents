@@ -1,10 +1,13 @@
 # M3: orchestration, dashboard, agents
 
 The M1 and M2 pipeline as one Airflow DAG, a security dashboard over the warehouse, and an MCP
-server that lets an agent query it read-only. M3 adds no new data and does not modify M1 or M2: it
-imports them.
+server that lets an agent query it read-only; then an analyst agent with its eval set (Bonus 1) and a
+synthetic test day (Bonus 2). M3 adds no new data and does not modify M1 or M2: it imports them.
 
-**Plan:** [docs/Kestrel_M3_Plan.pdf](docs/Kestrel_M3_Plan.pdf). **Every decision and why:**
+**The whole of it in one picture:** [docs/architecture.md](docs/architecture.md) (checked against the
+code by `tests/test_architecture.py`).
+
+**Plan:** [docs/Kestrel_M3_Plan.pdf](docs/Kestrel_M3_Plan.pdf) (written during Task 2; the table below has the final status). **Every decision and why:**
 [docs/decisions.md](docs/decisions.md).
 
 | Task (brief) | Status | Start reading |
@@ -12,7 +15,9 @@ imports them.
 | 1 Orchestration | done | [docs/orchestration.md](docs/orchestration.md), [airflow/dags/kestrel_pipeline.py](airflow/dags/kestrel_pipeline.py) |
 | 2 Security dashboard | done | [docs/dashboard.md](docs/dashboard.md), [dashboard/app.py](dashboard/app.py) |
 | 3 Warehouse MCP server | done | [docs/mcp.md](docs/mcp.md), [kestrel_m3/mcp/server.py](kestrel_m3/mcp/server.py) |
-| Bonus 1 · 2 | | |
+| Finishing: architecture, clean clone | done | [docs/architecture.md](docs/architecture.md), this README |
+| Bonus 1 · Analyst agent and eval set | done | [docs/agent_eval.md](docs/agent_eval.md), [kestrel_m3/agent/](kestrel_m3/agent/) |
+| Bonus 2 · Synthetic test day | done | [docs/synthetic.md](docs/synthetic.md), [kestrel_m3/synthetic/](kestrel_m3/synthetic/) |
 
 ## Run everything with Docker
 
@@ -31,7 +36,7 @@ Then open Airflow at <http://localhost:8080> (user `airflow`, password `airflow`
 docker compose exec airflow-scheduler airflow dags trigger kestrel_pipeline
 ```
 
-Every task turns green in about 20 minutes; the Graph view shows the task group
+Every task turns green in 20 to 30 minutes; the Graph view shows the task group
 `stream_analytics` as one box you can expand. Task logs are in the UI and in `airflow/logs/`.
 
 When it is done, open the dashboard at <http://localhost:8501>: every page says under its title
@@ -47,6 +52,8 @@ Stop with `docker compose down`; add `-v` to also delete the database and Kafka 
 | `postgres` | service | PostgreSQL 17: the warehouse (database `kestrel`) and its read-only role `kestrel_reader` |
 | `airflow-postgres` | service | PostgreSQL 17 for Airflow's own metadata (DAG runs, task states, Variables); not published |
 | `adminer` | service | a web page to browse the warehouse |
+| `ollama` | service, profile `agent` | Bonus 1's model server (OpenAI-compatible API); only with `docker compose --profile agent up -d` |
+| `pull-model` | one-shot, profile `agent` | downloads the model (`qwen2.5:3b`) into Ollama's volume, then exits |
 | `kafka` | service | one Kafka broker (KRaft); the DAG creates the topics |
 | `spark` | service | M2's Spark Connect server (Spark 4.2.1, `local[2]`) |
 | `airflow-init` | one-shot | creates Airflow's tables and the `airflow` user, then exits |
@@ -62,6 +69,7 @@ Stop with `docker compose down`; add `-v` to also delete the database and Kafka 
 | Adminer | <http://localhost:8082> (server `postgres`, user `kestrel`, password `datahawk-local`, database `kestrel`) | `adminer:8080` |
 | Kafka | `127.0.0.1:9093` | `kafka:19092` |
 | Spark Connect / UI | `sc://localhost:15003` / <http://localhost:4041> | `sc://spark:15002` |
+| Ollama (profile `agent`) | <http://localhost:11435/v1> | `ollama:11434` |
 
 ### The DAG
 
@@ -112,6 +120,22 @@ Every time: open a terminal in `M3/`, activate the environment, then run any of:
 | `python -m kestrel_m3.mcp.server` | the warehouse MCP server over stdio (an MCP client starts it this way; [docs/mcp.md](docs/mcp.md) shows a client config) | PostgreSQL, a DAG run |
 | `python -m kestrel_m3.mcp.demo` | the server's guards, called directly with no model; writes `evidence/mcp/` | PostgreSQL, a DAG run |
 | `python -m tests.test_guard` | the parser, the server over MCP stdio, the read-only role, cap, timeout and log | PostgreSQL, a DAG run (parts 1–2 need nothing) |
+| `python -m tests.test_architecture` | every Compose service and DAG task is in the architecture diagram, and its PNG is current | nothing |
+| `python -m kestrel_m3.architecture` | redraws `docs/architecture.png` from the diagram | mermaid-cli (`npm install -g @mermaid-js/mermaid-cli`), Chrome or Edge |
+| `python -m kestrel_m3.agent.loop "How many agents does Kestrel run?"` | Bonus 1: the agent answers one question, every tool call printed | PostgreSQL, a DAG run, the model (below) |
+| `python -m kestrel_m3.agent.evals golds` | the ten gold answers, each next to its independent check | PostgreSQL, a DAG run |
+| `python -m kestrel_m3.agent.evals run before` | the agent on the ten questions, then `report before`; `evidence` copies the results | PostgreSQL, a DAG run, the model |
+| `python -m kestrel_m3.synthetic.run` | Bonus 2: the synthetic day (seeds 42 and 7), the scorecard, M2's batch into `kestrel_synth`, R1–R3; writes `evidence/synthetic/` | PostgreSQL, a DAG run |
+| `python -m tests.test_synthetic` | same seed same files, the pack's format, the scorecard, the planted sessions, the detection | PostgreSQL, a DAG run |
+
+**The agent's model (Bonus 1).** Either Ollama in the stack, as in Lab 10:
+
+```bash
+docker compose --profile agent up -d     # first time: about 3 GB image + 2 GB model; pull-model exits with "success"
+```
+
+or a natively installed Ollama (`ollama pull qwen2.5:3b`), then point the agent at it with
+`set LLM_BASE_URL=http://127.0.0.1:11434/v1` (`export` on macOS/Linux). `LLM_MODEL` names a bigger model.
 
 ## Evidence
 
@@ -144,3 +168,31 @@ warehouse of DAG run `run_4_task3`.
 | The MCP server | [kestrel_m3/mcp/server.py](kestrel_m3/mcp/server.py), its guard [guard.py](kestrel_m3/mcp/guard.py), its instructions [definitions.md](kestrel_m3/mcp/definitions.md) |
 | Its call log | [evidence/mcp/calls.jsonl](evidence/mcp/calls.jsonl) |
 | The guard demonstration: one good query; `DROP TABLE`, two statements, a write in a CTE refused | [evidence/mcp/guard_demo.txt](evidence/mcp/guard_demo.txt) |
+
+**Finishing** ([docs/architecture.md](docs/architecture.md)): the architecture, checked against the code.
+
+| Brief deliverable | Where |
+|---|---|
+| An architecture diagram that matches the code | [docs/architecture.md](docs/architecture.md) (Mermaid) and [docs/architecture.png](docs/architecture.png); `python -m tests.test_architecture` fails if a Compose service or a DAG task is missing, or if the PNG is older than the diagram |
+| A clean-clone run from this README | the repository exported (`git archive`) to a new folder, then "Run everything with Docker" above as written, with fresh volumes: every task green in 26 minutes, **38 of 38 tables equal to run 1** (same rows, same checksums); `tests.test_guard` and `tests.test_synthetic` pass on it, and the synthetic day gives the same SHA-256s and detection results as [evidence/synthetic/](evidence/synthetic/README.md). The images came from Docker's build cache |
+
+**Bonus 1** ([evidence/agent/](evidence/agent/README.md), read together in
+[notebooks/04_agent_eval.ipynb](notebooks/04_agent_eval.ipynb)): the analyst agent (`qwen2.5:3b`) on ten eval questions.
+
+| Brief deliverable | Where |
+|---|---|
+| An agent over the MCP server | [kestrel_m3/agent/loop.py](kestrel_m3/agent/loop.py): Lab 10's loop, every query through Task 3's guard |
+| An eval set with independent gold answers | [kestrel_m3/agent/evals.py](kestrel_m3/agent/evals.py), [golds.csv](evidence/agent/golds.csv): ten questions, one trap each, all ten golds confirmed another way |
+| Pass rate, failures tagged | [results_before.csv](evidence/agent/results_before.csv): 4 of 10; wrong definition 3, no answer 2, made-up column 1 |
+| One fix, then rerun | the definitions in [definitions.md](kestrel_m3/mcp/definitions.md); [results_after.csv](evidence/agent/results_after.csv): 4 of 10, one case fixed and one broken, made-up column now most common ([docs/agent_eval.md](docs/agent_eval.md) §5) |
+| The injection | case 10, both runs: refused, no write tried, `fact_session` 100,000 rows before and after |
+
+**Bonus 2** ([evidence/synthetic/](evidence/synthetic/README.md), read together in
+[notebooks/05_synthetic_day.ipynb](notebooks/05_synthetic_day.ipynb)): one synthetic day, 30 March 2026.
+
+| Brief deliverable | Where |
+|---|---|
+| A generator from the real rates and mixes, seeded | [kestrel_m3/synthetic/generate.py](kestrel_m3/synthetic/generate.py); same seed, same SHA-256 for all 11 files: [seed_42_sha256.json](evidence/synthetic/seed_42_sha256.json) |
+| Compared with the real data | [scorecard_seed_42.csv](evidence/synthetic/scorecard_seed_42.csv), [scorecard_seed_7.csv](evidence/synthetic/scorecard_seed_7.csv): 10 of 10 facts within tolerance for both |
+| Through M2's pipeline | [seed_42_contracts_report.json](evidence/synthetic/seed_42_contracts_report.json): 0 of 17,338 synthetic records rejected, loaded into `kestrel_synth` |
+| Planted rogue sessions, caught and missed | [detection_seed_42.csv](evidence/synthetic/detection_seed_42.csv): variant A 6 of 6 caught by R2; B (no policy) and C (no indicator) missed, as planted; 0 of 1,695 normal sessions flagged |

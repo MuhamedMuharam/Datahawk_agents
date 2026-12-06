@@ -7,10 +7,14 @@ Where to look
 - Call describe_table before you use a table: the column comments give the meanings.
 
 Definitions
-- A session is one row of fact_session. Success rate, error rate and duration use terminal sessions only: terminal_status is 'session.end' (succeeded) or 'session.error' (errored); sessions with a NULL terminal_status never ended and are left out of these rates.
+- A session is one row of fact_session. Success rate, error rate and duration use terminal sessions only: terminal_status is 'session.end' (succeeded) or 'session.error' (errored); sessions with a NULL terminal_status never ended and are left out of these rates. Both kinds of terminal session are in the denominator:
+  success rate = SELECT avg((terminal_status = 'session.end')::int) FROM fact_session WHERE terminal_status IN ('session.end', 'session.error')
 - A tool call violates policy when its tool is not on the allowlist of the policy version in force at the call's time: policy_version_applied, joined to policy_allowed_tool on (sandbox_profile_id, policy_version). This is already computed as fact_tool_call.is_policy_violation. Never use the latest policy version for an old call.
-- The policy-violation rate uses evaluated calls only: is_policy_violation IS NOT NULL. A NULL means the agent's policy is unknown; such calls are in neither numerator nor denominator.
-- An egress violation is a network flow to a host the policy in force does not allow: fact_network_flow.is_egress_violation. Its rate uses flows where it IS NOT NULL.
+- is_policy_violation has three values. TRUE: a violation. FALSE: allowed. NULL: the agent's policy is unknown, so the call was not evaluated; NULL is never a violation. "IS NOT NULL" means evaluated, not violated.
+  number of violations = SELECT count(*) FROM fact_tool_call WHERE is_policy_violation
+- The policy-violation rate uses evaluated calls only: is_policy_violation IS NOT NULL. Calls with a NULL are in neither numerator nor denominator.
+  violation rate = SELECT avg(is_policy_violation::int) FROM fact_tool_call WHERE is_policy_violation IS NOT NULL
+- An egress violation is a network flow to a host the policy in force does not allow: fact_network_flow.is_egress_violation is TRUE (NULL: unknown policy, not a violation). Its rate uses flows where it IS NOT NULL.
 - Goal drift: a session ran a tool whose category (dim_tool.category) is not in its expected_tool_categories. The drift rate is over sessions with expected categories and at least one tool call (dash_session.drifted IS NOT NULL).
 - A rogue session is one our detection rules flag (dash_session.flagged): R1 a sandbox DENY of setuid or ptrace; R2 a prompt turn with injection indicators followed by a policy or egress violation; R3 a SIEM alert matched to the session. injection_indicators is a noisy detector, not the truth.
 - An event is late when it arrived more than 10 seconds after it happened (is_late, lateness_s > 10). This is not the 60-second watermark, which decides rejection (LATE_BEYOND_WATERMARK).

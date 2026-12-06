@@ -222,7 +222,41 @@ services:
       postgres:
         condition: service_healthy
 
+  ollama:
+    # Bonus 1: the agent's model server, as in Lab 10 (OpenAI-compatible API at /v1). Only with the
+    # profile:  docker compose --profile agent up -d   (first time: about 3 GB image + 2 GB model).
+    # Laptop port 11435, not Ollama's 11434, so a natively installed Ollama can keep its port.
+    image: ollama/ollama:0.40.16
+    profiles: [agent]
+    ports:
+      - "127.0.0.1:${OLLAMA_PORT:-11435}:11434"
+    environment:
+      OLLAMA_CONTEXT_LENGTH: 8192     # the agent's prompt: instructions, tool list and a few results
+      OLLAMA_NUM_PARALLEL: 1
+      OLLAMA_MAX_LOADED_MODELS: 1
+      OLLAMA_KEEP_ALIVE: 30m          # keep the model in memory between the agent's steps
+    volumes:
+      - ollama:/root/.ollama
+    healthcheck:
+      test: [CMD, ollama, list]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  pull-model:
+    # Bonus 1, one-shot: downloads the model into the ollama volume, then exits ("success").
+    image: ollama/ollama:0.40.16
+    profiles: [agent]
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    entrypoint: [ollama, pull, "${LLM_MODEL:-qwen2.5:3b}"]
+    depends_on:
+      ollama:
+        condition: service_healthy
+    restart: "no"
+
 volumes:
   pgdata:
   airflow-pgdata:
   kafkadata:
+  ollama:

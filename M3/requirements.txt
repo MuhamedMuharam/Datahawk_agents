@@ -5,6 +5,8 @@
 # Task 3, the warehouse MCP server: the MCP SDK of Lab 10, and the SQL parser of its guard
 mcp==2.3.0
 sqlglot==30.38.0
+# Bonus 1, the agent: the OpenAI-compatible client of Lab 10, which talks to Ollama
+openai==3.46.0
 ipykernel==6.29.5
 nbconvert==7.16.4
 matplotlib==3.9.2

@@ -1,0 +1,82 @@
+{
+  "status": "passed",
+  "message": null,
+  "rejected": 2,
+  "reasons": {
+    "DUPLICATE_EVENT_ID": 2
+  },
+  "files": [
+    {
+      "source_file": "tenants.csv",
+      "received": 6,
+      "accepted": 6,
+      "rejected": 0,
+      "ok": true,
+      "rejected %": 0.0
+    },
+    {
+      "source_file": "model_pricing.csv",
+      "received": 5,
+      "accepted": 5,
+      "rejected": 0,
+      "ok": true,
+      "rejected %": 0.0
+    },
+    {
+      "source_file": "sandbox_policies.json",
+      "received": 10,
+      "accepted": 10,
+      "rejected": 0,
+      "ok": true,
+      "rejected %": 0.0
+    },
+    {
+      "source_file": "agents.csv",
+      "received": 22,
+      "accepted": 21,
+      "rejected": 1,
+      "ok": true,
+      "rejected %": 4.545
+    },
+    {
+      "source_file": "tools.csv",
+      "received": 18,
+      "accepted": 17,
+      "rejected": 1,
+      "ok": true,
+      "rejected %": 5.556
+    },
+    {
+      "source_file": "agent_activity.parquet",
+      "received": 15950,
+      "accepted": 15950,
+      "rejected": 0,
+      "ok": true,
+      "rejected %": 0.0
+    },
+    {
+      "source_file": "network_flows.csv",
+      "received": 680,
+      "accepted": 680,
+      "rejected": 0,
+      "ok": true,
+      "rejected %": 0.0
+    },
+    {
+      "source_file": "sandbox_audit.log",
+      "received": 690,
+      "accepted": 690,
+      "rejected": 0,
+      "ok": true,
+      "rejected %": 0.0
+    },
+    {
+      "source_file": "siem_alerts.json",
+      "received": 18,
+      "accepted": 18,
+      "rejected": 0,
+      "ok": true,
+      "rejected %": 0.0
+    }
+  ]
+}
