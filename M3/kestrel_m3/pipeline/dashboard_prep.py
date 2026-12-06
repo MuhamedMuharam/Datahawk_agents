@@ -4,14 +4,18 @@
 
 1  the dash_* materialized views (sql/dashboard.sql) are created if missing, then refreshed
 2  ANALYZE, so PostgreSQL plans the dashboard's queries on fresh statistics
-3  ops.pipeline_run gets this run's data_as_of: the moment the data the dashboard shows was ready
+3  the table and column comments the MCP server returns (mcp/comments.sql): every table exists by now
+4  ops.pipeline_run gets this run's data_as_of: the moment the data the dashboard shows was ready
 """
+from pathlib import Path
+
 from sqlalchemy import text
 
 from .. import config
 from .steps import engine, ensure_ops
 
 VIEWS = ('dash_session', 'dash_violation', 'dash_quality_daily', 'dash_reject', 'dash_stream')
+COMMENTS_SQL = Path(__file__).resolve().parents[1] / 'mcp' / 'comments.sql'
 
 
 def run(run_id='manual'):
@@ -25,6 +29,8 @@ def run(run_id='manual'):
                 connection.exec_driver_sql(f'ANALYZE {view}')
                 rows = connection.execute(text(f'SELECT count(*) FROM {view}')).scalar()
                 print(f'dashboard_prep: {view} refreshed, {rows:,} rows', flush=True)
+            connection.exec_driver_sql(COMMENTS_SQL.read_text(encoding='utf-8'))
+            print('dashboard_prep: table and column comments applied (for the MCP server)', flush=True)
             data_as_of = connection.execute(text("""
                 INSERT INTO ops.pipeline_run (run_id, data_as_of, status) VALUES (:run_id, clock_timestamp(), 'prepared')
                 ON CONFLICT (run_id) DO UPDATE SET data_as_of = EXCLUDED.data_as_of, status = 'prepared'

@@ -9,8 +9,11 @@ FROM apache/airflow:2.10.3-python3.12
 USER root
 COPY M1/requirements.txt /tmp/kestrel/M1/requirements.txt
 COPY M2/requirements.txt /tmp/kestrel/M2/requirements.txt
+# setuptools < 81 for building pyspark-client from source (M3/build-constraints.txt says why)
+COPY M3/build-constraints.txt /tmp/kestrel/build-constraints.txt
 RUN python -m venv /opt/kestrel/venv \
-    && /opt/kestrel/venv/bin/pip install --no-cache-dir -r /tmp/kestrel/M2/requirements.txt \
+    && PIP_CONSTRAINT=/tmp/kestrel/build-constraints.txt \
+       /opt/kestrel/venv/bin/pip install --no-cache-dir -r /tmp/kestrel/M2/requirements.txt \
     && echo /opt/kestrel/M3 > /opt/kestrel/venv/lib/python3.12/site-packages/kestrel_m3.pth \
     && chown -R airflow:0 /opt/kestrel \
     && rm -rf /tmp/kestrel

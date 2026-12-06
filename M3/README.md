@@ -11,7 +11,7 @@ imports them.
 |---|---|---|
 | 1 Orchestration | done | [docs/orchestration.md](docs/orchestration.md), [airflow/dags/kestrel_pipeline.py](airflow/dags/kestrel_pipeline.py) |
 | 2 Security dashboard | done | [docs/dashboard.md](docs/dashboard.md), [dashboard/app.py](dashboard/app.py) |
-| 3 Warehouse MCP server | next | |
+| 3 Warehouse MCP server | done | [docs/mcp.md](docs/mcp.md), [kestrel_m3/mcp/server.py](kestrel_m3/mcp/server.py) |
 | Bonus 1 · 2 | | |
 
 ## Run everything with Docker
@@ -88,11 +88,14 @@ One Python **3.12** environment, `M3/.venv`, for the commands, the notebooks and
 ```bat
 py -3.12 -m venv .venv
 .venv\Scripts\activate.bat
+set PIP_CONSTRAINT=build-constraints.txt
 python -m pip install -r requirements.txt
 python -m ipykernel install --user --name kestrel --display-name "Kestrel (Python 3.12)"
 ```
 
-macOS / Linux: the same, with `python3.12 -m venv .venv` and `source .venv/bin/activate`.
+macOS / Linux: the same, with `python3.12 -m venv .venv`, `source .venv/bin/activate` and
+`export PIP_CONSTRAINT=build-constraints.txt`. The constraint keeps setuptools below 81, which can no
+longer build M2's `pyspark-client` from source ([build-constraints.txt](build-constraints.txt)).
 The kernel replaces M2's of the same name, so M1's and M2's notebooks run on this environment too.
 
 Every time: open a terminal in `M3/`, activate the environment, then run any of:
@@ -106,6 +109,9 @@ Every time: open a terminal in `M3/`, activate the environment, then run any of:
 | `docker compose exec airflow-scheduler python /opt/kestrel/M3/tests/test_dag.py` | the DAG's shape, as Airflow loads it | the stack |
 | `streamlit run dashboard/app.py` | the dashboard, outside Docker | PostgreSQL |
 | `python dashboard/check_app.py` | the dashboard's checks (AppTest): pages, filters, empty states, timeline | PostgreSQL, a DAG run |
+| `python -m kestrel_m3.mcp.server` | the warehouse MCP server over stdio (an MCP client starts it this way; [docs/mcp.md](docs/mcp.md) shows a client config) | PostgreSQL, a DAG run |
+| `python -m kestrel_m3.mcp.demo` | the server's guards, called directly with no model; writes `evidence/mcp/` | PostgreSQL, a DAG run |
+| `python -m tests.test_guard` | the parser, the server over MCP stdio, the read-only role, cap, timeout and log | PostgreSQL, a DAG run (parts 1–2 need nothing) |
 
 ## Evidence
 
@@ -128,3 +134,13 @@ Everything the brief asks to show is in [evidence/](evidence/).
 | A screenshot of each page | [1_fleet_overview](evidence/dashboard/1_fleet_overview.png) · [2_agents_releases](evidence/dashboard/2_agents_releases.png) · [3_violations_drift](evidence/dashboard/3_violations_drift.png) · [4_data_quality](evidence/dashboard/4_data_quality.png) · [5_stream_replay](evidence/dashboard/5_stream_replay.png) |
 | The session timeline | [6_session_timeline.png](evidence/dashboard/6_session_timeline.png) |
 | One empty state | [7_empty_state.png](evidence/dashboard/7_empty_state.png) |
+
+**Task 3** ([evidence/mcp/](evidence/mcp/README.md), read together in
+[notebooks/03_mcp_guards.ipynb](notebooks/03_mcp_guards.ipynb)): the guards, called directly, on the
+warehouse of DAG run `run_4_task3`.
+
+| Brief deliverable | Where |
+|---|---|
+| The MCP server | [kestrel_m3/mcp/server.py](kestrel_m3/mcp/server.py), its guard [guard.py](kestrel_m3/mcp/guard.py), its instructions [definitions.md](kestrel_m3/mcp/definitions.md) |
+| Its call log | [evidence/mcp/calls.jsonl](evidence/mcp/calls.jsonl) |
+| The guard demonstration: one good query; `DROP TABLE`, two statements, a write in a CTE refused | [evidence/mcp/guard_demo.txt](evidence/mcp/guard_demo.txt) |

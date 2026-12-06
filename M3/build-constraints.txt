@@ -1,0 +1,5 @@
+# Build tools for packages pip has to build from source. pyspark-client 4.2.1 (M2) ships only as a
+# source package, and setuptools 81 builds it into a wheel named "unknown", which pip rejects
+# ("Wheel has unexpected file name"). Used as PIP_CONSTRAINT by airflow/Dockerfile and by the local
+# setup in README.md; it reaches pip's isolated build environment too.
+setuptools<81

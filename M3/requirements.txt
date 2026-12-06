@@ -2,6 +2,9 @@
 # milestone, plus the dashboard's packages and what M3's notebooks need. Airflow itself only runs in Docker.
 -r ../M2/requirements.txt
 -r dashboard/requirements.txt
+# Task 3, the warehouse MCP server: the MCP SDK of Lab 10, and the SQL parser of its guard
+mcp==2.3.0
+sqlglot==30.38.0
 ipykernel==6.29.5
 nbconvert==7.16.4
 matplotlib==3.9.2
