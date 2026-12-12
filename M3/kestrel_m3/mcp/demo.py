@@ -84,13 +84,21 @@ def main():
         except psycopg.Error as e:
             say(f'> {cte}\nERROR: {server._error(e)}')
             say('   (PostgreSQL names the whole statement: a SELECT whose CTE deletes)')
-    with psycopg.connect(server.DATABASE_URL, autocommit=True) as connection:   # even with read-only switched off
-        connection.execute('SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE')
+    # Even with read-only switched off, the role's privileges refuse the write. Tried only as kestrel_reader
+    # (an owner's URL in MCP_DATABASE_URL would really delete), and in one transaction that is always rolled back.
+    with psycopg.connect(server.DATABASE_URL) as connection:
+        role = connection.execute('SELECT current_user').fetchone()[0]
+        connection.rollback()
+        if role != 'kestrel_reader':
+            raise SystemExit(f'connected as {role}, not kestrel_reader: the demo will not try a DELETE')
         try:
+            connection.execute('SET TRANSACTION READ WRITE')          # the first statement of the transaction
             connection.execute('DELETE FROM fact_session')
-            say('> (read-only off) DELETE FROM fact_session\n!! the database accepted it')
+            say('> (read-only off) DELETE FROM fact_session\n!! the database accepted it (rolled back)')
         except psycopg.Error as e:
             say(f'> (read-only switched off by the session) DELETE FROM fact_session\nERROR: {server._error(e)}')
+        finally:
+            connection.rollback()
 
     say('\n== 5 · afterwards ' + '=' * 76)
     after = reader_count()

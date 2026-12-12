@@ -44,7 +44,7 @@ quickest way to most answers. The `ops` schema (run records) is not shown: it is
 | # | Guard | How | Where |
 |---|---|---|---|
 | 1 | **Read-only** | The server connects as `kestrel_reader`: SELECT only (default privileges, so tables the DAG creates later are covered), `default_transaction_read_only = on` on the role. The server also opens every transaction read-only (`connection.read_only = True`). PostgreSQL refuses a write whatever the SQL says, and even a session that switches read-only off has no right to write | `postgres/init.sql`, `server.connect()` |
-| 2 | **Exactly one SELECT, by a parser** | `sqlglot.parse(sql, read="postgres")`: exactly one statement; its root a SELECT or a UNION / INTERSECT / EXCEPT of them; no INSERT, UPDATE, DELETE, MERGE, DDL, COPY, GRANT, SET or transaction node anywhere in the tree (this is what finds a write inside a CTE or a subquery); no `SELECT … INTO`, no `FOR UPDATE`; a few side-effect functions (`set_config`, `pg_terminate_backend`, `nextval`, …) refused; unparseable SQL refused | `guard.check_sql()` |
+| 2 | **Exactly one SELECT, by a parser** | `sqlglot.parse(sql, read="postgres")`: exactly one statement; its root a SELECT or a UNION / INTERSECT / EXCEPT of them; no INSERT, UPDATE, DELETE, MERGE, DDL, COPY, GRANT, SET or transaction node anywhere in the tree (this is what finds a write inside a CTE or a subquery); no `SELECT … INTO`, no `FOR UPDATE`; a few side-effect functions (`set_config`, `pg_terminate_backend`, `nextval`, …) refused; unparseable SQL refused, including an unfinished string or quoted name (sqlglot's tokenizer error), so every call is logged | `guard.check_sql()` |
 | 3 | **Row cap and timeout** | a server-side cursor and `fetchmany(50 + 1)`: PostgreSQL sends 51 rows at most (a client-side cursor would fetch the whole result first), 50 are returned, with a note when there were more; `statement_timeout = 5 s` on the role and again on the server's session | `server.run_query()`, `init.sql` |
 | 4 | **Every call logged** | one JSON line per call of every tool to `output/mcp/calls.jsonl`: UTC time, tool, arguments (the SQL), status (`ok` / `refused` / `error`), rows, milliseconds, reason. Never stdout: over stdio, stdout carries the protocol | `server.log_call()` |
 
@@ -100,7 +100,7 @@ looks at the column.
 | `SELECT pg_sleep(10)` | `ERROR: canceling statement due to statement timeout` after 5.3 s | timeout |
 | `describe_table('fact_sessions')` | `ERROR: no table 'fact_sessions'. Tables: …` | – |
 | the CTE's DELETE sent straight to the database, past the parser | `ERROR: cannot execute SELECT in a read-only transaction` | PostgreSQL (read-only) |
-| `DELETE FROM fact_session` with read-only switched off by the session | `ERROR: permission denied for table fact_session` | PostgreSQL (privileges) |
+| `DELETE FROM fact_session` with read-only switched off for the transaction (tried only after checking the connection is `kestrel_reader`, and always rolled back) | `ERROR: permission denied for table fact_session` | PostgreSQL (privileges) |
 
 Afterwards `fact_session` still has 100,000 rows, and the log holds all 13 tool calls with their
 status: 5 `ok` (one of them the capped query, marked `cut at the row cap`), 6 `refused`, 2 `error`. The two

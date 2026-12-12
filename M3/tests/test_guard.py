@@ -59,6 +59,9 @@ REFUSED = {
     "SELECT set_config('default_transaction_read_only', 'off', false)": 'set_config',
     'SELECT pg_terminate_backend(1)': 'pg_terminate_backend',
     'SELECT FROM WHERE': 'unparseable',
+    "SELECT 'unfinished": 'unparseable',          # these three fail in sqlglot's tokenizer, not its parser
+    'SELECT "unfinished': 'unparseable',
+    'SELECT $$unfinished': 'unparseable',
     '': 'empty',
     '  ;  ': 'empty',
 }
@@ -72,7 +75,7 @@ for sql, reason in REFUSED.items():
     else:
         raise AssertionError(f'the parser let this through: {sql!r}')
 print(f'1. parser: {len(ALLOWED)} reads pass; {len(REFUSED)} others refused, each with its reason '
-      '(two statements, writes in a CTE or subquery, SELECT INTO, FOR UPDATE, DDL, session changes)')
+      '(two statements, writes in a CTE or subquery, SELECT INTO, FOR UPDATE, DDL, session changes, unfinished strings)')
 
 
 # 2. The server over MCP (stdio), as any client starts it -------------------------------------------
@@ -146,6 +149,7 @@ capped = server.run_query('SELECT event_id FROM fact_tool_call')
 assert len(capped.splitlines()) == 1 + server.MAX_ROWS + 1 and 'only the first 50 rows' in capped
 slow = server.run_query('SELECT pg_sleep(10)')
 assert slow.startswith('ERROR: QueryCanceled') and 'statement timeout' in slow, slow
+assert server.run_query("SELECT 'unfinished").startswith('REFUSED: unparseable')
 assert server.run_query('SELECT 1; DELETE FROM fact_session').startswith('REFUSED')
 
 with server.connect() as connection:
@@ -154,7 +158,7 @@ with server.connect() as connection:
 lines = [json.loads(line) for line in LOG.read_text(encoding='utf-8').splitlines()]
 assert [(l['tool'], l['status']) for l in lines] == [
     ('list_tables', 'ok'), ('describe_table', 'ok'), ('describe_table', 'error'), ('run_query', 'ok'),
-    ('run_query', 'ok'), ('run_query', 'error'), ('run_query', 'refused')], lines
+    ('run_query', 'ok'), ('run_query', 'error'), ('run_query', 'refused'), ('run_query', 'refused')], lines
 assert all({'time', 'tool', 'arguments', 'status', 'rows', 'ms', 'reason'} <= set(l) for l in lines)
 assert lines[-1]['arguments'] == {'sql': 'SELECT 1; DELETE FROM fact_session'} and lines[4]['reason'] == 'cut at the row cap'
 print(f'3. database: kestrel_reader, read-only, 5 s timeout, no write privilege; a DELETE past the parser refused '

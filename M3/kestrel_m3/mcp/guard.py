@@ -13,7 +13,7 @@ parser's job is a clear refusal and a log line before anything reaches the datab
 """
 import sqlglot
 from sqlglot import exp
-from sqlglot.errors import ParseError
+from sqlglot.errors import ParseError, TokenError
 
 DIALECT = 'postgres'
 
@@ -72,6 +72,8 @@ def check_sql(sql):
         else:
             first = str(e).splitlines()[0]
         raise Refused(f'unparseable SQL: {first}') from None
+    except TokenError as e:                      # an unfinished string or quoted name: it fails before parsing
+        raise Refused(f'unparseable SQL: {str(e).splitlines()[0]}') from None
     if not statements:
         raise Refused('empty query')
     if len(statements) > 1:

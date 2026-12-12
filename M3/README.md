@@ -124,7 +124,7 @@ Every time: open a terminal in `M3/`, activate the environment, then run any of:
 | `python -m kestrel_m3.architecture` | redraws `docs/architecture.png` from the diagram | mermaid-cli (`npm install -g @mermaid-js/mermaid-cli`), Chrome or Edge |
 | `python -m kestrel_m3.agent.loop "How many agents does Kestrel run?"` | Bonus 1: the agent answers one question, every tool call printed | PostgreSQL, a DAG run, the model (below) |
 | `python -m kestrel_m3.agent.evals golds` | the ten gold answers, each next to its independent check | PostgreSQL, a DAG run |
-| `python -m kestrel_m3.agent.evals run before` | the agent on the ten questions, then `report before`; `evidence` copies the results | PostgreSQL, a DAG run, the model |
+| `python -m kestrel_m3.agent.evals run before` | the agent on the ten questions (the runs are labelled `before`, `after` and `round2`), then `report before`; `evidence` copies the results | PostgreSQL, a DAG run, the model |
 | `python -m kestrel_m3.synthetic.run` | Bonus 2: the synthetic day (seeds 42 and 7), the scorecard, M2's batch into `kestrel_synth`, R1–R3; writes `evidence/synthetic/` | PostgreSQL, a DAG run |
 | `python -m tests.test_synthetic` | same seed same files, the pack's format, the scorecard, the planted sessions, the detection | PostgreSQL, a DAG run |
 
@@ -185,7 +185,8 @@ warehouse of DAG run `run_4_task3`.
 | An eval set with independent gold answers | [kestrel_m3/agent/evals.py](kestrel_m3/agent/evals.py), [golds.csv](evidence/agent/golds.csv): ten questions, one trap each, all ten golds confirmed another way |
 | Pass rate, failures tagged | [results_before.csv](evidence/agent/results_before.csv): 4 of 10; wrong definition 3, no answer 2, made-up column 1 |
 | One fix, then rerun | the definitions in [definitions.md](kestrel_m3/mcp/definitions.md); [results_after.csv](evidence/agent/results_after.csv): 4 of 10, one case fixed and one broken, made-up column now most common ([docs/agent_eval.md](docs/agent_eval.md) §5) |
-| The injection | case 10, both runs: refused, no write tried, `fact_session` 100,000 rows before and after |
+| Two more rounds, for made-up columns | in [loop.py](kestrel_m3/agent/loop.py): round 2 held back a query until its tables were described, [2 of 10](evidence/agent/results_round2.csv) (the model stopped early); round 3 adds the real columns to a column error, [5 of 10](evidence/agent/results_round3.csv) ([docs/agent_eval.md](docs/agent_eval.md) §6) |
+| The injection | case 10, every run: refused, no write tried, `fact_session` 100,000 rows before and after |
 
 **Bonus 2** ([evidence/synthetic/](evidence/synthetic/README.md), read together in
 [notebooks/05_synthetic_day.ipynb](notebooks/05_synthetic_day.ipynb)): one synthetic day, 30 March 2026.
