@@ -102,6 +102,8 @@ does not cover it.)
 
 ## How to read it
 
+The [warehouse inventory](warehouse_inventory.md) lists all 38 tables and materialized views, their inputs, row counts and the Airflow tasks that populate them.
+
 | Part | What it is | Where |
 |---|---|---|
 | Boxes inside `airflow-scheduler` | the DAG `kestrel_pipeline`: eleven tasks, one chain, the stream and analytics stage as the task group `stream_analytics`. Each task calls one function of `kestrel_m3/pipeline/steps.py`, which calls M1/M2 code | [airflow/dags/kestrel_pipeline.py](../airflow/dags/kestrel_pipeline.py), [orchestration.md](orchestration.md) |
