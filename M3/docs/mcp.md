@@ -100,7 +100,7 @@ looks at the column.
 | `SELECT pg_sleep(10)` | `ERROR: canceling statement due to statement timeout` after 5.3 s | timeout |
 | `describe_table('fact_sessions')` | `ERROR: no table 'fact_sessions'. Tables: …` | – |
 | the CTE's DELETE sent straight to the database, past the parser | `ERROR: cannot execute SELECT in a read-only transaction` | PostgreSQL (read-only) |
-| `DELETE FROM fact_session` with read-only switched off by the session | `ERROR: permission denied for table fact_session` | PostgreSQL (privileges) |
+| `DELETE FROM fact_session` with read-only switched off for the transaction (tried only after checking the connection is `kestrel_reader`, and always rolled back) | `ERROR: permission denied for table fact_session` | PostgreSQL (privileges) |
 
 Afterwards `fact_session` still has 100,000 rows, and the log holds all 13 tool calls with their
 status: 5 `ok` (one of them the capped query, marked `cut at the row cap`), 6 `refused`, 2 `error`. The two

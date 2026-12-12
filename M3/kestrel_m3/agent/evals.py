@@ -248,6 +248,21 @@ TAGS = {
               7: 'made-up column',        # event_time (it is event_time_utc) five times, never described the table
               8: 'made-up column',        # tables fact_activity and fact_event, then is_late on dash_reject
               9: 'wrong definition'},     # flagged IS NOT NULL: all 100,000 sessions
+    # round 2: a query on a table not yet described was not run ("describe_table first"); later replaced (round 3)
+    'round2': {1: 'no answer',            # described the table, then wrote its plan instead of running the query
+               2: 'other',                # the right SQL again, then 92.3% by its own division
+               3: 'wrong definition',     # the same violations / violations as after the fix
+               4: 'no answer',            # asked the user to call describe_table
+               5: 'made-up column',       # a table policy_version_applied; described it, then wrote a plan
+               7: 'no answer',            # described the table, then wrote its plan
+               8: 'made-up column',       # a table fact_activity, described as missing, asked for again
+               9: 'other'},               # blocked, then answered 123 without a query: a made-up number
+    # round 3: a column or table error comes back with the real columns of the query's tables (loop.py now)
+    'round3': {2: 'other',                # the right SQL, then 92.3% by its own division
+               3: 'wrong definition',     # violations / violations
+               5: 'made-up column',       # sent the same query on a table policy_version_applied three times
+               8: 'made-up column',       # a table fact_activity, then counted rejected records: 0
+               9: 'wrong definition'},    # flagged IS NOT NULL: all 100,000 sessions
 }
 
 

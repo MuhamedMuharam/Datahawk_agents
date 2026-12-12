@@ -1,0 +1,12 @@
+{"time": "2026-12-12T18:46:05.870+00:00", "tool": "describe_table", "arguments": {"table": "fact_session"}, "status": "ok", "rows": 30, "ms": 43.2, "reason": null}
+{"time": "2026-12-12T18:47:09.821+00:00", "tool": "describe_table", "arguments": {"table": "fact_session"}, "status": "ok", "rows": 30, "ms": 53.6, "reason": null}
+{"time": "2026-12-12T18:47:57.159+00:00", "tool": "run_query", "arguments": {"sql": "SELECT COUNT(*) AS total_sessions, COUNT(*) FILTER (WHERE terminal_status = 'session.end') AS succeeded_sessions FROM fact_session WHERE terminal_status IN ('session.end', 'session.error')"}, "status": "ok", "rows": 1, "ms": 166.7, "reason": null}
+{"time": "2026-12-12T18:48:31.952+00:00", "tool": "describe_table", "arguments": {"table": "fact_tool_call"}, "status": "ok", "rows": 28, "ms": 46.2, "reason": null}
+{"time": "2026-12-12T18:49:00.306+00:00", "tool": "run_query", "arguments": {"sql": "SELECT AVG(CASE WHEN is_policy_violation IS NOT NULL AND is_policy_violation THEN 1 ELSE 0 END) AS policy_violation_rate FROM fact_tool_call WHERE is_policy_violation IS NOT NULL AND is_policy_violation"}, "status": "ok", "rows": 1, "ms": 113.5, "reason": null}
+{"time": "2026-12-12T18:50:56.402+00:00", "tool": "describe_table", "arguments": {"table": "dim_agent"}, "status": "ok", "rows": 15, "ms": 52.5, "reason": null}
+{"time": "2026-12-12T18:50:56.481+00:00", "tool": "describe_table", "arguments": {"table": "fact_tool_call"}, "status": "ok", "rows": 28, "ms": 68.4, "reason": null}
+{"time": "2026-12-12T18:50:56.532+00:00", "tool": "describe_table", "arguments": {"table": "policy_version_applied"}, "status": "error", "rows": null, "ms": 43.3, "reason": "no table 'policy_version_applied'"}
+{"time": "2026-12-12T18:52:34.115+00:00", "tool": "describe_table", "arguments": {"table": "fact_tool_call"}, "status": "ok", "rows": 28, "ms": 35.2, "reason": null}
+{"time": "2026-12-12T18:52:51.776+00:00", "tool": "run_query", "arguments": {"sql": "SELECT count(*) FROM fact_tool_call WHERE is_policy_violation IS NOT NULL AND is_policy_violation"}, "status": "ok", "rows": 1, "ms": 160.5, "reason": null}
+{"time": "2026-12-12T18:53:26.902+00:00", "tool": "describe_table", "arguments": {"table": "fact_network_flow"}, "status": "ok", "rows": 20, "ms": 34.6, "reason": null}
+{"time": "2026-12-12T18:54:20.615+00:00", "tool": "describe_table", "arguments": {"table": "fact_activity"}, "status": "error", "rows": null, "ms": 55.5, "reason": "no table 'fact_activity'"}
