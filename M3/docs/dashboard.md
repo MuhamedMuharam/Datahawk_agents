@@ -10,7 +10,7 @@ docker compose up -d dashboard          # from M3/, then http://localhost:8501
 
 Locally, with the stack up: `cd M3`, activate `.venv`, then `streamlit run dashboard/app.py`.
 
-The decisions behind it, each with its reason: [decisions.md](decisions.md), D1–D11. The checks and
+The decisions behind it, each with its reason: [decisions.md](decisions.md), D1–D21. The checks and
 the screenshots, read together: [notebook 02](../notebooks/02_dashboard.ipynb).
 
 ## How it works
@@ -49,6 +49,25 @@ Every page starts with the KPIs it needs (sessions, success and error rate, cost
 records received, rejected, late; the last replay's counts).
 
 ![Fleet overview](../evidence/dashboard/1_fleet_overview.png)
+
+### How to read Data quality
+
+With **Clear all filters**, the page counts every source record in the warehouse after replay.
+The same **11,926** rejects can be split two ways.
+
+| Source | With an event date | Without an event date | Total rejected |
+|---|---:|---:|---:|
+| Batch | 10,074 | 1,239 | 11,313 |
+| Stream | 511 | 102 | 613 |
+| **Total** | **10,585** | **1,341** | **11,926** |
+
+The **1,177,538 received** include the 1,341 undated rejects and 59 accepted reference rows.
+Of the 1,165,612 accepted records, **13,974 arrived late**. The rejection chart sums
+`dash_reject.records` across all nine reasons. Each row in that view represents a group.
+
+A narrower date range counts only records with an event date in that range. **Rejected in range**
+and the chart use the same records. The page separately shows how many undated rejects match
+the other filters. Restoring the full range includes them again (D21).
 
 ## 2 · The session timeline
 
@@ -162,8 +181,8 @@ tool, event type, verdict. An empty filter means all.
   contracts reject); one type per other source file (`network_flow`, `sandbox_decision`,
   `siem_alert`); `unknown` for stream records that could not be read (no date: the stream page
   always counts them). M2 also counts its five reference files (tenants, agents, tools, pricing,
-  policies) as `reference`, with no date (the key 1900-01-01); they can never fall in the date range,
-  so the filter leaves `reference` out.
+  policies) as `reference`. Select it on Data quality with the full date range to see all 61
+  reference records, including two rejects. The date key 1900-01-01 means the date is unknown.
 - **Verdict** comes from `dash_violation`, what happened to each violation, shown in plain words:
   *tool call denied / failed / timed out* (the call's `status`), *network flow blocked / allowed /
   logged only* (the flow's `verdict`; *allowed* is the worst case: the traffic went out), *sandbox
@@ -183,7 +202,7 @@ everywhere:
 
 | Filter | Applies to |
 |---|---|
-| Date range | every chart: the session's start date, or the event's date. It spans 30 Jan to 1 Apr: the batch, then the day the stream replays. Stream rejects whose time could not be read have no date and are always counted |
+| Date range | The session start or event date spans 30 Jan to 1 Apr. Data quality includes undated records only at full range (D21). Stream replay always includes undated stream rejects (D12). |
 | Tenant, agent, release version | every chart with those columns; not the per-file quality counts, and not the SIEM alerts (an unmatched alert has no tenant). On "Agents and releases", the fleet line stays the whole fleet in the date range, so a picked agent is compared with everyone |
 | Tool | sessions that called one of the tools, and their violations |
 | Event type | data quality and the stream events; SIEM coverage when `siem_alert` is picked or nothing is |
@@ -223,7 +242,7 @@ everywhere:
 | The timeline coloured sandbox denials red like violations, so red marks came before the "first violation" line | sandbox refusals have their own colour, and the page explains its lanes and the rules (D18) |
 | The timeline kept showing a session the filters no longer listed | it lists only the flagged sessions the filters leave (D18) |
 | The timeline had no SIEM alerts, the fifth record of a rogue session in the project description | a SIEM lane from `fact_siem_alert`, matched and ambiguous alerts (D18) |
-| The event type filter offered `reference`, which has no date and could only empty the page | event types are those with a date, plus the stream's `unknown` |
+| Even at full range, Data quality hid 1,341 undated rejects and 59 accepted reference rows | Include every date at full range, offer `reference` and `unknown`, and explain undated exclusions for shorter ranges (D21) |
 | After a rerun, the stream page showed only "0 accepted, 0 rejected, 9,574 already in the warehouse" | a DAG run picker on the page: any recorded replay can be shown, the last one by default (D20) |
 | Sandbox times are off by up to ~1.5 min per host (M1 uses one offset for every host) | recorded as a known limitation, M1 left as delivered (section 2, D19) |
 | The built-in browser's captures are about 800 px wide | the evidence screenshots come from a headless Chrome at twice the resolution (D14) |
@@ -263,6 +282,9 @@ an agent and one tenant offers only its own agents; that each page greys out the
 not use and the clear button resets them all; that a filter matching nothing leaves only empty
 states on every page; and that the timeline marks the step from injected content to the first
 violation.
+
+The Data quality checks compare totals with warehouse counts, reconcile dated and undated
+rejects, select `reference` and `unknown`, restrict the page to one day and clear the filters.
 
 ## 8 · Files
 

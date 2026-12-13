@@ -112,6 +112,51 @@ at = run('views/quality.py')
 state = {w.label: w.disabled for w in at.sidebar.multiselect}
 check('quality page greys out tool and verdict', state['Tool'] and state['Verdict'] and not state['Event type'],
       f'disabled: {state}')
+
+
+def quality_totals(at, received, rejected, late, full=True):
+    values = {m.label: m.value for m in at.metric}
+    return not at.exception and values == {
+        'Records received': f'{received:,}',
+        'Total rejected' if full else 'Rejected in range': f'{rejected:,}',
+        'Arrived late': f'{late:,}',
+    }
+
+
+# Compare the full span with warehouse facts, including reference files and unreadable records.
+total = sql('SELECT count(*) FROM fact_rejected_record')
+undated = sql('SELECT count(*) FROM fact_rejected_record WHERE event_time_utc IS NULL')
+received = sql("""SELECT (SELECT sum(received_count) FROM data_quality_metrics)
+                       + (SELECT count(*) FROM stream_activity)
+                       + (SELECT count(*) FROM fact_rejected_record JOIN dim_source_file USING (source_file_id)
+                          WHERE path = 'stream_events.json')""")
+late = sql("""SELECT (SELECT sum(late_count) FROM data_quality_metrics)
+                   + (SELECT count(*) FROM stream_activity WHERE is_late)""")
+check('quality: full totals include undated records', quality_totals(at, received, total, late))
+check('quality: dated and undated rejects reconcile',
+      any(f'{total - undated:,} with an event date' in m.value and
+          f'{undated:,} without an event date' in m.value for m in at.markdown))
+pick(at, 'Event type', ['reference'])
+refs = sql("SELECT sum(received_count) FROM data_quality_metrics WHERE event_type = 'reference'")
+bad_refs = sql("SELECT count(*) FROM fact_rejected_record WHERE event_type = 'reference'")
+check('quality: reference records with no date', quality_totals(at, refs, bad_refs, 0))
+at.sidebar.button[0].click().run()
+day = sql('SELECT min(start_date) FROM dash_session')
+at.sidebar.date_input[0].set_value((day, day)).run()
+day_received = sql('SELECT sum(received_count) FROM dash_quality_daily WHERE event_date = :d', d=day)
+day_late = sql('SELECT sum(late_count) FROM dash_quality_daily WHERE event_date = :d', d=day)
+day_rejects = sql("SELECT count(*) FROM fact_rejected_record WHERE (event_time_utc AT TIME ZONE 'UTC')::date = :d", d=day)
+check('quality: a single day excludes undated records',
+      quality_totals(at, day_received, day_rejects, day_late, full=False)
+      and any(f'{undated:,} undated rejects' in m.value for m in at.markdown))
+at.sidebar.button[0].click().run()
+check('quality: clear restores full totals', quality_totals(at, received, total, late))
+if streamed:
+    pick(at, 'Event type', ['unknown'])
+    unknown = sql("SELECT count(*) FROM fact_rejected_record WHERE event_type = 'unknown'")
+    check('quality: unknown records appear in the full-range chart',
+          quality_totals(at, unknown, unknown, 0) and any('rejects_reason' in c for c in charts(at)))
+
 at = run('views/overview.py')
 state = {w.label: w.disabled for w in at.sidebar.multiselect}
 check('overview greys out event type and verdict', state['Event type'] and state['Verdict'] and not state['Tenant'],

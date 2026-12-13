@@ -58,6 +58,7 @@ class Filters:
     tools: tuple = ()
     event_types: tuple = ()
     verdicts: tuple = ()
+    full_range: bool = False     # Only the complete date span can include undated quality records.
 
 
 def filters() -> Filters:

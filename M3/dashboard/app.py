@@ -51,10 +51,8 @@ def options():
                         SELECT event_date FROM dash_violation UNION ALL
                         SELECT event_date FROM dash_quality_daily UNION ALL
                         SELECT event_date FROM dash_stream) dates WHERE d >= '2000-01-01'""").iloc[0]
-    # event types with a date in the data (M2's reference files have none: 'reference', dated 1900),
-    # plus the stream's, whose unreadable records ('unknown') the stream page always counts
-    event_types = query("""SELECT event_type FROM dash_quality_daily WHERE event_date >= '2000-01-01'
-                           UNION SELECT event_type FROM dash_stream ORDER BY 1""").event_type.tolist()
+    # Include undated types such as reference and unknown in the full-range quality report.
+    event_types = query("SELECT DISTINCT event_type FROM dash_quality_daily ORDER BY 1").event_type.tolist()
     verdicts = query('SELECT DISTINCT verdict FROM dash_violation ORDER BY 1').verdict.tolist()
     return agents, span, event_types, verdicts
 
@@ -119,6 +117,7 @@ if picked:
 tools = sorted(left.tool.dropna().unique())
 keep_valid('tools', tools)
 st.session_state['filters'] = Filters(
+    full_range=tuple(dates) == (span['first'], span['last']),
     start=dates[0], end=dates[1], tenants=tuple(tenants), agents=tuple(chosen), releases=tuple(picked),
     tools=tuple(sidebar.multiselect('Tool', tools, placeholder='All', key='tools', disabled=unused('tools'),
                                     help='Sessions that called one of these tools. Only the tools the '
@@ -128,7 +127,7 @@ st.session_state['filters'] = Filters(
                                           help='The event types of the data-quality counts: the activity events '
                                                '(llm.turn, tool.call, session.*, and the invalid llm.thought and '
                                                'agent.telepathy), one per source file (network_flow, '
-                                               'sandbox_decision, siem_alert), and unknown for stream records '
+                                               'sandbox_decision, siem_alert), reference for lookup files, and unknown for stream records '
                                                'that could not be read')),
     verdicts=tuple(sidebar.multiselect('Verdict', verdicts, placeholder='All', key='verdicts',
                                        disabled=unused('verdicts'), format_func=lambda v: VERDICTS.get(v, v),

@@ -8,17 +8,34 @@ header('Data quality', 'date, event type; rejected records also tenant, agent, r
 f = filters()
 
 # ---- 7 · rejects by reason ----
-clause, params = where(f, date_column='event_date', event_type='event_type', tenant=None, agent=None, release=None)
+# At full span omit the date predicate entirely. This includes both the batch unknown-date
+# key (1900-01-01) in dash_quality_daily and NULL dates in the stream and dash_reject.
+quality_clause, quality_params = where(f, date_column=None if f.full_range else 'event_date',
+                                      event_type='event_type', tenant=None, agent=None, release=None)
 received = query(f'SELECT coalesce(sum(received_count), 0) AS received, coalesce(sum(late_count), 0) AS late '
-                 f'FROM dash_quality_daily {clause}', **params).iloc[0]
-clause, params = where(f, date_column='event_date', event_type='event_type', tenant='tenant_id')
-reasons = query(f'SELECT reason, sum(records)::bigint AS records FROM dash_reject {clause} GROUP BY 1', **params)
+                 f'FROM dash_quality_daily {quality_clause}', **quality_params).iloc[0]
+# Keep undated rejects visible separately even for a custom range. The remaining filters
+# apply to both groups. Only the selected population feeds the chart and headline.
+clause, params = where(f, date_column='event_date', event_type='event_type', undated=True)
+counts = query(f"""SELECT reason, event_date IS NULL AS undated, sum(records)::bigint AS records
+                   FROM dash_reject {clause} GROUP BY 1, 2""", **params)
+missing_date = counts.undated.astype(bool)
+dated = counts.loc[~missing_date, 'records'].sum()
+undated = counts.loc[missing_date, 'records'].sum()
+selected = counts if f.full_range else counts.loc[~missing_date]
+reasons = selected.groupby('reason', as_index=False)['records'].sum()
 c1, c2, c3 = st.columns(3)
 c1.metric('Records received', f'{received.received:,.0f}')
-c2.metric('Rejected', f'{reasons.records.sum():,.0f}')
+c2.metric('Total rejected' if f.full_range else 'Rejected in range', f'{reasons.records.sum():,.0f}')
 c3.metric('Arrived late', f'{received.late:,.0f}')
-st.caption('Received and late: every source file. Rejected: the records with an event time; '
-           'those whose timestamp did not parse have no date to filter by.')
+if f.full_range:
+    st.markdown(f'**Rejected records** · {dated:,} with an event date · {undated:,} without an event date')
+    st.caption('The full range includes reference records and events with unreadable timestamps.')
+else:
+    st.markdown(f'**{undated:,} undated rejects** excluded from the selected dates and charts.')
+    st.caption('Restore the full date range to include records without an event date.')
+if f.tenants or f.agents or f.releases:
+    st.caption('Tenant, agent and release filters apply only to rejected records.')
 
 
 def by_reason(df):
@@ -33,12 +50,11 @@ def by_reason(df):
 
 
 # ---- 8 · late events per source file ----
-clause, params = where(f, date_column='event_date', event_type='event_type', tenant=None, agent=None, release=None)
 late = query(f"""SELECT source_file, sum(received_count - rejected_count)::bigint AS accepted,
                         sum(late_count)::bigint AS late,
                         sum(late_count)::float / nullif(sum(received_count - rejected_count), 0) AS late_share
-                 FROM dash_quality_daily {clause} GROUP BY 1 HAVING sum(received_count - rejected_count) > 0""",
-             **params)
+                 FROM dash_quality_daily {quality_clause} GROUP BY 1 HAVING sum(received_count - rejected_count) > 0""",
+             **quality_params)
 
 
 def by_file(df):
