@@ -14,7 +14,9 @@ every filter open unless stated:
 | [7_empty_state.png](7_empty_state.png) | Data quality on 30 January 2026 with event type `unknown`. All 68 matching rejects lack dates, so the page reports them separately and shows three empty charts. |
 
 All screenshots were captured with headless Chrome at twice the screen resolution.
-Screenshots 4 and 7 were refreshed directly from the Docker dashboard after the date filter fix (D21).
+Screenshots 1 and 3 were refreshed from the Docker dashboard to show the share of sessions with
+no end event and the separate tool, network and sandbox rates.
+Screenshots 4 and 7 were refreshed from the Docker dashboard after the date filter fix (D21).
 The other screenshots used a copy of the warehouse with the same 22 tables (checksums equal, notebook 01), the
 stream loaded by M2's own curator (8,961 curated + 613 rejected, as on the stack) and the stack's run
 records. The overview's and the stream page's numbers were checked equal, page text against page

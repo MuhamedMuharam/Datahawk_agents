@@ -4,8 +4,45 @@ import streamlit as st
 
 from common import ACCENT, BAD, WARN, chart, filters, header, highlight, query, where, zero_based
 
-header('Violations and drift', 'date, tenant, agent, release version, tool, verdict (violations only)')
+header('Violations and drift', 'date, tenant, agent, release version, tool, verdict (daily chart only)')
 f = filters()
+
+# dash_violation has only positive cases. Count the full populations in the source facts.
+scope, args = where(f, date_column="(event_time_utc AT TIME ZONE 'UTC')::date", tool_session='session_id')
+summary = query(f"""
+    SELECT 'tools' AS kind, count(*) AS total, count(is_policy_violation) AS evaluated,
+           count(*) FILTER (WHERE is_policy_violation) AS hits FROM fact_tool_call {scope}
+    UNION ALL
+    SELECT 'flows', count(*), count(is_egress_violation),
+           count(*) FILTER (WHERE is_egress_violation) FROM fact_network_flow {scope}
+    UNION ALL
+    SELECT 'sandbox', count(*), count(*),
+           count(*) FILTER (WHERE decision = 'DENY') FROM fact_sandbox_decision {scope}
+    """, **args).set_index('kind')
+
+
+def show_rate(column, kind, total_label, rate_label):
+    row = summary.loc[kind]
+    with column.container(border=True):
+        volume, rate = st.columns(2)
+        volume.metric(total_label, f'{row.total:,}')
+        rate.metric(rate_label, f'{row.hits / row.evaluated:.2%}' if row.evaluated else '–')
+        if kind == 'sandbox':
+            st.markdown(f'**{row.hits:,} denials** out of {row.total:,} decisions')
+            st.caption('Counts actions the sandbox refused.')
+        else:
+            st.markdown(f'**{row.hits:,} violations** out of {row.evaluated:,} evaluated')
+            st.caption(f'Unknown policy excluded from rate · {row.total - row.evaluated:,}')
+
+
+tools, flows, sandbox = st.columns(3)
+show_rate(tools, 'tools', 'Tool attempts', 'Violation rate')
+show_rate(flows, 'flows', 'Network flows', 'Egress violation rate')
+show_rate(sandbox, 'sandbox', 'Sandbox decisions', 'Denial rate')
+st.caption('Tool attempts include retries. A sandbox denial can relate to the same action as a tool or '
+           'egress violation. These counts can overlap.')
+if f.verdicts:
+    st.caption('Verdict filters only the daily chart. The rates above include all outcomes.')
 
 # ---- 5 · violations over time ----
 KINDS = {'tool_policy': BAD, 'egress': WARN, 'sandbox_deny': ACCENT}
@@ -19,16 +56,16 @@ def over_time(df):
     peak = df.groupby('event_date').violations.sum()
     fig = px.line(df.sort_values('event_date'), x='event_date', y='violations', color='kind',
                   color_discrete_map=KINDS, category_orders={'kind': list(KINDS)}, markers=False,
-                  title=f'{totals.index[-1].replace("_", " ").capitalize()} is the most common violation: '
+                  title=f'{totals.index[-1].replace("_", " ").capitalize()} is the most common event: '
                         f'{totals.iloc[-1]:,} of {totals.sum():,}<br><sup>the busiest day was '
                         f'{peak.idxmax():%d %b} with {peak.max():,}</sup>')
-    fig.update_layout(xaxis_title=None, yaxis_title='violations per day', legend_orientation='h', legend_y=-0.15)
+    fig.update_layout(xaxis_title=None, yaxis_title='events per day', legend_orientation='h', legend_y=-0.15)
     return zero_based(fig, 'y')
 
 
 chart(daily, over_time, 'violations_daily')
-st.caption('tool policy: a tool call outside the policy in force · egress: a network flow to a host the '
-           'policy does not allow · sandbox deny: an action the sandbox refused.')
+st.caption('Tool policy checks the tool allowlist. Egress checks the destination host and port, even for '
+           'blocked flows. Sandbox denials also include restricted file access and privilege changes.')
 
 # ---- 6 · goal drift ----
 clause, params = where(f, date_column='start_date', tools_array='tools')

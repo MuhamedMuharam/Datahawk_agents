@@ -77,8 +77,24 @@ for page, expected in PAGES.items():
     if expected == 0:
         check(f'{page}: empty state (no stream replay yet)', len(at.info) > 0, 'st.info when nothing was replayed')
 
+def check_outcomes(at, tenant=None):
+    clause = 'WHERE tenant_id = :tenant' if tenant else ''
+    with db.connect() as connection:
+        total, ended, errors = connection.execute(text(f"""
+            SELECT count(*), count(*) FILTER (WHERE terminal_status IN ('session.end', 'session.error')),
+                   count(*) FILTER (WHERE terminal_status = 'session.error')
+            FROM dash_session {clause}"""), {'tenant': tenant}).one()
+    values = {m.label: m.value for m in at.metric}
+    check(f'overview outcome rates ({tenant or "fleet"})',
+          values.get('No end event') == f'{(total - ended) / total:.2%}'
+          and values.get('Error rate') == (f'{errors / ended:.1%}' if ended else '–')
+          and values.get('Success rate') == (f'{(ended - errors) / ended:.1%}' if ended else '–')
+          and any(f'{ended:,} sessions with a terminal event' in c.value for c in at.caption), values)
+
+
 # the filters
 at = run()
+check_outcomes(at)
 labels = [w.label for w in at.sidebar.multiselect] + [w.label for w in at.sidebar.date_input]
 check('the seven filters', all(label in labels for label in FILTERS), f'found {labels}')
 
@@ -88,6 +104,33 @@ at = run(setup=lambda at: next(w for w in at.sidebar.multiselect if w.label == '
 sessions = {m.label: m.value for m in at.metric}.get('Sessions')
 want = sql('SELECT count(*) FROM dash_session WHERE tenant_id = :t', t=tenant)
 check(f'tenant filter ({tenant})', sessions == f'{want:,}', f'expected {want:,} sessions, got {sessions}')
+check_outcomes(at, tenant)
+
+# Verify the cards against the daily view and the underlying fact populations.
+at = run('views/security.py')
+cards = {m.label: m.value for m in at.metric}
+for kind, table, field, volume, rate in [
+    ('tool_policy', 'fact_tool_call', 'is_policy_violation', 'Tool attempts', 'Violation rate'),
+    ('egress', 'fact_network_flow', 'is_egress_violation', 'Network flows', 'Egress violation rate'),
+    ('sandbox_deny', 'fact_sandbox_decision', '*', 'Sandbox decisions', 'Denial rate'),
+]:
+    total = sql(f'SELECT count(*) FROM {table}')
+    evaluated = sql(f'SELECT count({field}) FROM {table}')
+    hits = sql('SELECT count(*) FROM dash_violation WHERE kind = :kind', kind=kind)
+    check(f'security: {kind} counts and rate',
+          cards.get(volume) == f'{total:,}' and cards.get(rate) == f'{hits / evaluated:.2%}'
+          and any(f'{hits:,} ' in m.value and f'{evaluated:,}' in m.value for m in at.markdown), cards)
+pick(at, 'Verdict', ['DENY'])
+check('security: verdict keeps all outcomes in rates',
+      not at.exception and cards == {m.label: m.value for m in at.metric})
+at.sidebar.button[0].click().run()
+pick(at, 'Agent', ['ag_019'])
+filtered = {m.label: m.value for m in at.metric}
+unknown = sql("SELECT count(*) FROM fact_tool_call WHERE agent_id = 'ag_019' AND is_policy_violation IS NULL")
+check('security: unknown policy and no flows have no rate',
+      not at.exception and filtered.get('Tool attempts') == f'{unknown:,}'
+      and filtered.get('Violation rate') == filtered.get('Egress violation rate') == '–'
+      and any(f'{unknown:,}' in c.value for c in at.caption), filtered)
 
 # the stream page: a DAG run to pick, when a replay was recorded
 if replays:

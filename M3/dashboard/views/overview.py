@@ -23,13 +23,19 @@ tenants = query(f"""
 # ---- KPI row ----
 total = tenants.sessions.sum()
 ended = tenants.succeeded.sum() + tenants.errored.sum()
-c1, c2, c3, c4, c5 = st.columns(5)
+missing = total - ended
+c1, c2, c3, c4, c5, c6 = st.columns(6)
 c1.metric('Sessions', f'{total:,}')
 c2.metric('Success rate', f'{tenants.succeeded.sum() / ended:.1%}' if ended else '–',
           help='Of the sessions that ended (session.end or session.error), as M1 and M2 define it')
 c3.metric('Error rate', f'{tenants.errored.sum() / ended:.1%}' if ended else '–')
-c4.metric('Cost', f'${tenants.cost_usd.sum():,.0f}')
-c5.metric('Flagged by the rules', f'{tenants.flagged.sum():,}')
+c4.metric('No end event', f'{missing / total:.2%}' if total else '–',
+          help='Share of all selected sessions with neither session.end nor session.error.')
+c5.metric('Cost', f'${tenants.cost_usd.sum():,.0f}')
+c6.metric('Flagged by the rules', f'{tenants.flagged.sum():,}')
+if total:
+    st.caption(f'Success and error rates use only the {ended:,} sessions with a terminal event '
+               f'(session.end or session.error). Of {total:,} sessions, {missing:,} had no end event.')
 
 # ---- 1 · sessions and outcome per tenant ----
 OUTCOMES = {'succeeded': GREY, 'errored': BAD, 'no end event': WARN}

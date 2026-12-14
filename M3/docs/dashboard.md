@@ -21,8 +21,8 @@ Three layers:
    materialized views (`dash_*`, section 6) and records the run's finish time, which every page shows
    as "data as of". The heavy joins and the detection rules R1–R3 run there, once per DAG run.
 2. **The dashboard reads those views** as the read-only role `kestrel_reader`: almost every chart is
-   a small GROUP BY over one view. Only the session timeline reads the fact tables, for one session,
-   by their `session_id` index.
+   a small GROUP BY over one view. The security cards query the facts to include all outcomes.
+   The session timeline reads the facts for one session by its `session_id` index.
 3. **Every page has the same shape:** title and "data as of", the filters this page uses, the KPIs,
    then the charts, each through one helper that draws it or shows the empty state.
 
@@ -43,12 +43,91 @@ Three layers:
 | **Stream replay** | What happened to a DAG run's replay (the last one, or the run picked above the chart)? | its messages: already in the warehouse, accepted, rejected by reason |
 | | Which stream events are accepted and rejected? | stacked bar per event type |
 | | Why were stream events rejected? | sorted bar of the stream's rejects by reason, the most common in red |
-| **Session timeline** | How did this session go from injected content to its first violation? | four lanes on one time axis (below) |
+| **Session timeline** | What happened before and after a suspicious event? | five lanes on one time axis (below) |
 
-Every page starts with the KPIs it needs (sessions, success and error rate, cost, flagged sessions;
-records received, rejected, late; the last replay's counts).
+The examples below use the warehouse after run 3 with **Clear all filters** selected, unless a
+specific run or session is named.
+
+### How to read Fleet overview
+
+**The 7.5% error rate means about 7 or 8 out of every 100 sessions with a known outcome ended
+in an error.** A valid log can describe a failed session. For example, if an agent encounters an
+error and sends a valid `session.error` event, the pipeline keeps that record. Data quality counts
+records the pipeline rejected for reasons such as duplicate IDs or unreadable timestamps.
+
+| Session outcome | Sessions | How it affects the rates |
+|---|---:|---|
+| `session.end` | 90,611 | Success rate = 90,611 ÷ 97,952 = **92.5%** |
+| `session.error` | 7,341 | Error rate = 7,341 ÷ 97,952 = **7.5%** |
+| No end event | 2,048 | **2,048 ÷ 100,000 = 2.05%** of all sessions. Both outcome rates exclude these sessions. |
+
+The **Sessions** card and stacked bars include all **100,000** sessions. Each bar's length shows
+one tenant's volume. To compare reliability, divide its errors by its ended sessions. A busy tenant
+can have the most errors while a smaller tenant has a higher error rate.
+
+The other charts compare **median duration**, **average input plus output tokens per session**
+and **total LLM cost**. A tenant may spend more simply because it runs more sessions.
+**Flagged** counts each session once if any detection rule fired, even if the session succeeded.
 
 ![Fleet overview](../evidence/dashboard/1_fleet_overview.png)
+
+### How to read Agents and releases
+
+Choose a measure to answer one question about each agent version. **Error rate** measures failed
+outcomes. **Flagged by the rules** measures the share of sessions that triggered R1, R2 or R3.
+**Tool calls per session** includes retries. **Cost per session** averages LLM spend across sessions.
+**Goal drift** measures how often agents used an unexpected tool category.
+
+- **Left chart.** The dashed line is the whole fleet's value for the selected dates. Picking one
+  tenant or agent keeps that benchmark fixed. A red bar means above the benchmark. For example,
+  more tool calls could reflect more complex tasks, so check the session count on hover.
+- **Right chart.** Compare the same agent's older and newer releases. An error rate moving from
+  6% to 8% would be a rise of **2 percentage points**. Check the tenant mix and session counts
+  before attributing the change to the release. Both versions must be visible under the filters.
+
+### How to read Violations and drift
+
+The three cards count events in the selected sessions and UTC dates. The Tool filter selects
+sessions that used that tool. The Verdict filter affects only the daily chart.
+
+| Card | Total records | How the rate is calculated |
+|---|---:|---|
+| Tool attempts, including retries | 320,016 | 6,598 violations ÷ 304,063 evaluated = **2.17%** |
+| Network flows | 42,308 | 7,458 egress violations ÷ 42,308 evaluated = **17.63%** |
+| Sandbox decisions | 183,477 | 6,463 denials ÷ 183,477 recorded decisions = **3.52%** |
+
+The policy rates exclude unknown outcomes. Select `ag_019` to see why. All 15,953 attempts
+lack a known policy because `sp_missing_profile` is absent. A dash means there is no denominator.
+
+**Can a sandbox denial be independent of tool or egress rules?** Yes. In the accepted audit log,
+3,295 denials concerned network destinations or ports, 1,232 concerned disallowed tools,
+1,059 concerned file reads outside the permitted path and 877 concerned `setuid` or `ptrace`.
+Only the last group triggers R1. Several records can describe related activity, so adding
+the three cards would overcount distinct incidents.
+
+The daily lines count **events**. A tool-policy violation is a call outside the effective policy.
+An egress violation is a connection to a disallowed host or port, even if the network blocked it.
+A sandbox denial means the sandbox refused an action. One session can contribute several events.
+An unknown tool policy leaves the violation flag unset, so that attempt adds nothing to the line.
+
+The table at the bottom counts **sessions** flagged by the detection rules. It shows up to 500
+of the 1,679 flagged sessions, with R2 matches first. Select a row to investigate its timeline.
+
+#### How to read the goal drift charts
+
+**Goal drift** (M2 metric 5) occurs when a session calls a tool outside its
+`expected_tool_categories`. A tool can be permitted by policy and still be unexpected for the task.
+
+- **Left chart — Which tasks drift most often?** Each bar shows the percentage of evaluated
+  sessions for that task that drifted. With filters cleared, `ticket_triage` has the highest rate
+  (2,275 of 17,709, or **12.8%**). Across all tasks, **8,760 of 99,970** evaluated sessions drifted (**8.8%**).
+- **Right chart — Which unexpected tool categories did agents use?** Each bar counts distinct
+  sessions across all tasks. For example, 5,021 `incident_response` sessions used `retrieval`
+  even though they expected only `shell`, `database` and `filesystem`.
+
+Session `ss_000118` shows why the bars on the right add up to more than 8,760. Its
+`market_research` task expected only `retrieval`, but the agent also used `filesystem`, `network`
+and `shell`. It counts once on the left and once in each of those three bars on the right.
 
 ### How to read Data quality
 
@@ -69,10 +148,38 @@ A narrower date range counts only records with an event date in that range. **Re
 and the chart use the same records. The page separately shows how many undated rejects match
 the other filters. Restoring the full range includes them again (D21).
 
+The **late share** for each file divides late arrivals by accepted records from that file.
+An event arriving more than 10 seconds after its event time can still be accepted. The stream
+also has a separate rejection rule for events older than its partition's 60-second watermark.
+
+**SIEM coverage** asks how often an alert can be linked to a session through a unique network
+flow. Of 3,754 alerts, 2,409 matched (**64.2%**). Excluding 1,251 alerts from outside Kestrel
+leaves 2,503 alerts and raises coverage to **96.2%**. Of the remaining alerts, 27 had several
+possible matches and 67 had none.
+
+### How to read Stream replay
+
+The **top chart** answers “What did this particular DAG run add?” Use **DAG run** to compare
+the initial load with the rerun. Kafka carries 9,577 messages, including three end-of-stream
+markers (one per partition). Only the **9,574 data records** receive an outcome below.
+
+| DAG run | Accepted now | Rejected now | Already in the warehouse |
+|---|---:|---:|---:|
+| `run_2_fail_once` | 8,961 | 613 | 0 |
+| `run_3_rerun` | 0 | 0 | 9,574 |
+
+The zeros on run 3 show that replaying the same input added no duplicate rows. The **lower charts**
+read all stored stream results and respond to the sidebar filters. Switching runs leaves these
+charts unchanged. With filters cleared, they still show 8,961 accepted events and 613 rejects,
+broken down by event type and rejection reason. Those 613 are already part of the 11,926 on Data quality.
+
 ## 2 · The session timeline
 
-One suspect session, every event on one time axis (UTC), one lane per kind of event. The page has
-the same explanation under "How to read this page".
+Read one flagged session from left to right in UTC. Follow the five lanes vertically to see
+what happened around the same time. Hover over a marker for details, then check the event table
+below the chart. In `ss_001785`, **7.61 seconds** elapsed from the first prompt with injection
+indicators to the first subsequent tool-policy or egress violation. This interval measures the
+gap between two events. Their order alone cannot establish that the prompt caused the violation.
 
 | Lane | Rows of | A marker is coloured when |
 |---|---|---|
@@ -89,8 +196,9 @@ lists the prompt turn where the stated goal changed, the tool call outside the a
 outside the egress policy, the sandbox denial, and the SIEM alert from the targeted system. It
 calls them "five records spread over four files in four formats".
 
-Grey markers are normal events. Two dashed lines mark the first injected content and the first
-violation after it, and the title gives the time between them. Below the chart: the task, its
+Grey markers include ordinary events and ambiguous SIEM matches. When both events exist, two
+dashed lines mark the first injection indicator and the first violation after it. The title gives
+the time between them. Below the chart: the task, its
 expected tool categories, the categories it drifted to, and every event as a table (for a prompt
 turn, its injection indicators and `stated_goal`), scrollable sideways for long details.
 
@@ -206,7 +314,7 @@ everywhere:
 | Tenant, agent, release version | every chart with those columns; not the per-file quality counts, and not the SIEM alerts (an unmatched alert has no tenant). On "Agents and releases", the fleet line stays the whole fleet in the date range, so a picked agent is compared with everyone |
 | Tool | sessions that called one of the tools, and their violations |
 | Event type | data quality and the stream events; SIEM coverage when `siem_alert` is picked or nothing is |
-| Verdict | violations: the tool call's status, the flow's verdict, the sandbox decision |
+| Verdict | Daily chart only. Filters the tool call's status, the flow's verdict or the sandbox decision. |
 
 ## 4 · On every page and every chart
 
