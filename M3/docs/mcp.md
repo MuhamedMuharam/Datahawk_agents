@@ -114,7 +114,7 @@ starts in. For example in Claude Desktop's `claude_desktop_config.json`, with yo
 
 ```json
 {"mcpServers": {"kestrel-warehouse": {
-  "command": "C:/…/Datahawk_agents/M3/.venv/Scripts/python.exe",
+  "command": "C:/…/Datahawk_agents/.venv/Scripts/python.exe",
   "args": ["-m", "kestrel_m3.mcp.server"],
   "env": {"PYTHONPATH": "C:/…/Datahawk_agents/M3"}}}}
 ```

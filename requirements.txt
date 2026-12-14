@@ -1,5 +1,3 @@
-# Local development: the pipeline's dependencies plus what the notebooks need. Python 3.12.
--r M1/requirements.txt
-ipykernel==6.29.5
-matplotlib==3.9.2
-nbconvert==7.16.4
+# Full local environment (Python 3.12). See README.md for the Spark build constraint.
+# M3 includes M2 (which includes M1), the dashboard, MCP, the analyst and notebook tools.
+-r M3/requirements.txt

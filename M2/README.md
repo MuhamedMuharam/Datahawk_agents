@@ -107,37 +107,13 @@ this instruction if it finds an old table.
 
 ## Run locally
 
-One Python **3.12** environment, `M2/.venv`, for everything: the commands, the notebooks, and
-M1's code (it holds M1's packages too). One Jupyter kernel, **Kestrel (Python 3.12)**, points at it.
-`.venv/` is ignored by Git.
+Use the [shared Python 3.12 environment](../README.md#local-python-setup) in the repository root.
+Follow the setup guide once to install all dependencies and register the **Kestrel (Python 3.12)** kernel.
 
-### Set up once
+From `M2/`, activate the environment in Windows cmd with `..\.venv\Scripts\activate.bat`, in PowerShell
+with `..\.venv\Scripts\Activate.ps1` or on macOS or Linux with `source ../.venv/bin/activate`.
 
-From `M2/`. Windows (cmd):
-
-```bat
-py -3.12 -m venv .venv
-.venv\Scripts\activate.bat
-python -m pip install -r requirements.txt -r ..\requirements.txt
-python -m ipykernel install --user --name kestrel --display-name "Kestrel (Python 3.12)"
-```
-
-macOS / Linux: the same, with `python3.12 -m venv .venv` and `source .venv/bin/activate`.
-
-- No Python 3.12? Windows: `winget install -e --id Python.Python.3.12`; macOS: `brew install python@3.12`.
-- `--name kestrel` replaces any older kernel of that name, so M1's notebooks can use this kernel too.
-  `jupyter kernelspec list` shows every kernel; remove one you no longer need with
-  `jupyter kernelspec remove <name>` (for example `kestrel-m2`).
-
-### Every time
-
-Open a terminal in `M2/` and activate the environment (`(.venv)` appears in the prompt):
-
-```bat
-.venv\Scripts\activate.bat
-```
-
-Then run any of:
+Then run any of the following commands.
 
 | Command | What it does | Needs |
 |---|---|---|
@@ -162,7 +138,7 @@ From `M2/`, in the order the tasks are read:
 
 1. `docker compose down -v` (optional: an empty database and empty topics)
 2. `docker compose up -d postgres adminer kafka kafka-init spark`
-3. `.venv\Scripts\activate.bat` (macOS / Linux: `source .venv/bin/activate`)
+3. `..\.venv\Scripts\activate.bat` (macOS / Linux: `source ../.venv/bin/activate`)
 4. `python -m kestrel_m2.run_batch`: steps 1–7, loads the warehouse
 5. notebook **01**: the contracts and the broken-input runs (Task 1)
 6. notebook **02**: the warehouse, the second load, the Parquet vs CSV benchmark and DuckDB (Task 2)

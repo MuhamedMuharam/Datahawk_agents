@@ -8,7 +8,7 @@ session to open, and whether the night's data can be trusted.
 docker compose up -d dashboard          # from M3/, then http://localhost:8501
 ```
 
-Locally, with the stack up: `cd M3`, activate `.venv`, then `streamlit run dashboard/app.py`.
+With the stack running, [activate the root environment](../../README.md#4-reuse-the-environment), then run `streamlit run dashboard/app.py` from `M3/`.
 
 The decisions behind it, each with its reason: [decisions.md](decisions.md), D1–D21. The checks and
 the screenshots, read together: [notebook 02](../notebooks/02_dashboard.ipynb).

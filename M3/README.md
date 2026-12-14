@@ -90,23 +90,12 @@ Set it back to `false` afterwards.
 
 ## Run locally
 
-One Python **3.12** environment, `M3/.venv`, for the commands, the notebooks and M1/M2's code. From
-`M3/`, Windows (cmd):
+Follow the [root setup guide](../README.md#local-python-setup) once to install dependencies and register the
+**Kestrel (Python 3.12)** kernel. From `M3/`, activate the shared root environment with
+`..\.venv\Scripts\Activate.ps1` in PowerShell, `..\.venv\Scripts\activate.bat` in Windows cmd or
+`source ../.venv/bin/activate` on macOS or Linux.
 
-```bat
-py -3.12 -m venv .venv
-.venv\Scripts\activate.bat
-set PIP_CONSTRAINT=build-constraints.txt
-python -m pip install -r requirements.txt
-python -m ipykernel install --user --name kestrel --display-name "Kestrel (Python 3.12)"
-```
-
-macOS / Linux: the same, with `python3.12 -m venv .venv`, `source .venv/bin/activate` and
-`export PIP_CONSTRAINT=build-constraints.txt`. The constraint keeps setuptools below 81, which can no
-longer build M2's `pyspark-client` from source ([build-constraints.txt](build-constraints.txt)).
-The kernel replaces M2's of the same name, so M1's and M2's notebooks run on this environment too.
-
-Every time: open a terminal in `M3/`, activate the environment, then run any of:
+Run these commands from `M3/` with the environment active.
 
 | Command | What it does | Needs |
 |---|---|---|

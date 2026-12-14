@@ -12,7 +12,7 @@ real reference tables.
 | `malformed_timestamps.parquet` | 2 raw times are `not-a-time` (their UTC values empty) | 2 × `MALFORMED_TIMESTAMP` = 10% > 5%: halt, exit code 2 |
 | `duplicate_batch.parquet` | the same 20 events sent twice | 40 × `DUPLICATE_EVENT_ID`: halt, exit code 2 |
 
-Run one from `M2/`, with the environment active (`.venv\Scripts\activate.bat`):
+From `M2/`, activate the [root environment](../../README.md#4-reuse-the-environment) and run one of the following commands.
 
 ```bash
 python -m kestrel_m2.run_batch --check-broken-input broken_inputs/renamed_column.parquet

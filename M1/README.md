@@ -90,22 +90,9 @@ Ports can be changed in `.env`.
 
 ## Run it locally (for development and the notebooks)
 
-From the repository root, once:
-
-```bash
-uv venv --python 3.12 .venv
-uv pip install --python .venv -r requirements.txt
-```
-
-(or `python3.12 -m venv .venv`, activate it, then `pip install -r requirements.txt`). The root `requirements.txt` pulls in `M1/requirements.txt` plus the notebook packages.
-
-**Notebook kernel:** register the venv once as a Jupyter kernel called `kestrel`:
-
-```bash
-.venv/Scripts/python -m ipykernel install --user --name kestrel --display-name "kestrel (Python 3.12.14)"
-```
-
-(`.venv/bin/python` on macOS/Linux.) Then in VS Code: *Select Kernel → Select Another Kernel → Jupyter Kernel → kestrel (Python 3.12.14)*. The notebooks already ask for the `kestrel` kernel, so Jupyter picks it automatically. The notebooks find `kestrel_clean` on their own, whether they run from `M1/notebooks/`, `M1/` or the repository root.
+Follow the [root setup guide](../README.md#local-python-setup) once. From `M1/`, activate the root
+environment with `..\.venv\Scripts\Activate.ps1` in PowerShell or `source ../.venv/bin/activate`
+on macOS or Linux. Select **Kestrel (Python 3.12)** for notebooks.
 
 Run the pipeline without Docker, from `M1/`:
 

@@ -28,7 +28,7 @@ Requirements come from the brief (`Kestrel M2.pdf`) and the course labs.
 | S6 | Reject reasons are M1's closed list of 11, in M1's priority order; `first_reason()` picks one; PostgreSQL stores them as the `reject_reason` ENUM | The brief: exactly one enum reason per rejected record; the same order as M1, so counts compare | `contracts/quarantine.py`, `warehouse/schema.sql` |
 | S7 | Silver Parquet keeps UTC nanoseconds; `canonical_activity.parquet`, which Spark reads, is written in UTC microseconds and the write fails if precision would be lost | Spark can't read nanoseconds; truncating silently would change data | `run_batch.write_for_spark` |
 | S8 | The work follows the brief's five tasks; each member commits their own work | Individual work is graded from commits | the Git history |
-| S9 | One local Python 3.12 environment, `M2/.venv`, with M1's and M2's packages, and one Jupyter kernel `kestrel` ("Kestrel (Python 3.12)") for both milestones' notebooks; commands run from `M2/` as `python -m …` with no `PYTHONPATH` | One environment and one kernel to keep track of; 3.12 is what the Docker image uses and what pyspark-client and confluent-kafka are built for | `README.md` (Run locally), `kestrel_m2/__init__.py` |
+| S9 | All local commands use Python 3.12 in the repository root `.venv`. All notebooks share the `kestrel` kernel. | One dependency installation covers all components. | [Root setup](../../README.md#local-python-setup) |
 
 ## Task 1 · Contracts
 
