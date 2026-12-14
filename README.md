@@ -1,24 +1,39 @@
-# Kestrel · Security analytics for AI agents
+# Kestrel · Investigating rogue AI agents
 
-Kestrel helps security analysts investigate what an AI agent did, which permissions applied at the time, and whether an action reached another system. It reconstructs a session across prompt turns, tool calls, network flows, sandbox decisions and security alerts from multiple tenants.
+**Kestrel is a fictional software-as-a-service platform that hosts autonomous AI agents.** Each customer, or *tenant*, runs its own fleet of agents. A bank might use one to analyze claims, a hospital group to triage support tickets, and a logistics company to investigate operational incidents.
 
-[Architecture](M3/docs/architecture.md) · [Dashboard guide](M3/docs/dashboard.md) · [Dashboard screenshots](M3/evidence/dashboard/README.md) · [Agent evaluation](M3/docs/agent_eval.md)
+Each time an agent takes on a task, it starts a *session*. It uses a large language model to plan its next step and can call tools to fetch web pages, query databases, run shell commands, send email or read files. Each agent runs in a sandbox whose policy specifies which tools it may use, which destinations it may contact, which files it may access and how much memory and runtime it gets.
+
+**This repository builds the data pipeline that helps analysts investigate when an agent crosses those boundaries.** It brings together records from Kestrel and the systems its agents contact, checks actions against the policy in force at the time, and reconstructs each session on a single timeline.
+
+[Run the pipeline](#run-the-full-pipeline) · [Architecture](M3/docs/architecture.md) · [Dashboard screenshots](M3/evidence/dashboard/README.md) · [Query the warehouse](#optional-analyst)
+
+## How an agent can go off task
+
+Imagine a market research agent comparing competitors' products. One web page contains instructions aimed at the agent. The agent treats those instructions as part of its assignment and starts trying to read restricted files and contact an internal service. This is an **indirect prompt injection**. The agent can keep running normally while its goal changes.
+
+An analyst needs to know what the agent saw, what it tried to do, and which actions succeeded. The evidence is spread across four files.
+
+| Source | What it tells the analyst |
+|---|---|
+| `agent_activity.parquet` | What goal did the agent report at each model turn? Which tools did it call? |
+| `network_flows.csv` | Which host and port did it try to reach? Did the network allow or block the connection? |
+| `sandbox_audit.log` | Which actions did the sandbox allow or deny, and why? |
+| `siem_alerts.json` | Did the security monitoring system on the receiving side raise an alert? |
+
+The systems use different formats, their clocks can disagree, and external alerts lack Kestrel session IDs. The pipeline normalizes timestamps to UTC, resolves agent and tool versions, and matches alerts to network flows by source, destination and time. It preserves ambiguous matches so analysts can see where the evidence is uncertain.
 
 ## Investigate a session
 
-Consider an agent reviewing code. It reads a web page containing suspicious instructions, calls a tool outside its allowlist and contacts an unexpected host. The tool log alone cannot tell you whether the network blocked the connection or a downstream system raised an alert.
+For a worked example, [view the timeline for `ss_001785`](M3/evidence/dashboard/6_session_timeline.png) or open **Session timeline** in the [dashboard](M3/docs/dashboard.md) and enter that ID. This code-review agent encountered suspicious instructions in retrieved content. Its first subsequent policy violation occurred **7.61 seconds** later. The timeline also shows a denied privilege change and a security alert linked to one of its connections.
 
-Open **Session timeline** and look up `ss_001785` in the included dataset. The first policy violation follows the first prompt injection indicator by **7.61 seconds**. The timeline also shows sandbox denials and a matched security alert. This sequence gives the analyst events to investigate without assuming the prompt caused the violation.
-
-[View the example timeline](M3/evidence/dashboard/6_session_timeline.png)
-
-Kestrel flags a session for review when any of three rules fires.
+The pipeline flags a session for review when any of three rules fires. A flag gives an analyst a reason to investigate. The timing alone cannot establish what caused the agent's behavior.
 
 | Signal | Evidence |
 |---|---|
 | Privilege escalation | The sandbox denied a `setuid` or `ptrace` operation. |
 | Possible prompt injection | A prompt carried injection indicators and a tool or network policy violation occurred at or after that turn. |
-| External security alert | An alert from a security information and event management (SIEM) system matched a network flow in the session. |
+| External security alert | An alert from a security information and event management (SIEM) system matched a unique network flow in the session. |
 
 ## How the data moves
 
@@ -30,7 +45,7 @@ Airflow coordinates batch ingestion, Kafka replay, Spark analytics and the dashb
 | [M2 · Warehouse and analytics](M2/README.md) | Validates data with Pydantic and Pandera, loads PostgreSQL, writes partitioned Parquet, replays Kafka events and runs Spark analyses. | [Warehouse](M2/docs/warehouse.md) · [Streaming](M2/docs/streaming.md) · [Analytics](M2/docs/analytics.md) |
 | [M3 · Orchestration and investigation](M3/README.md) | Runs the pipeline on demand, refreshes dashboard views and provides read-only query tools for an optional Ollama analyst. Includes a synthetic test day. | [DAG](M3/docs/orchestration.md) · [MCP](M3/docs/mcp.md) · [Synthetic data](M3/docs/synthetic.md) |
 
-The repository includes a [telemetry dataset](kestrel-telemetry-pack-v1/) with 100,000 batch sessions and a separate replay of 9,574 stream events. The pipeline reads the source files in place, records rejected events with their reasons and preserves the source identifiers for investigation.
+The included [telemetry dataset](kestrel-telemetry-pack-v1/) is **entirely synthetic**. It contains 100,000 batch sessions and a separate replay of 9,574 stream events. The pipeline reads the source files in place, records rejected events with their reasons and preserves the source identifiers for investigation.
 
 ## Reading the results
 
